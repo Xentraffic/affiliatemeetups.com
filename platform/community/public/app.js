@@ -20,7 +20,7 @@ const photoSrc = (file) => (BASE || "") + "/photos/" + file;
 // script. This file only advances them. Classes only: style-src 'self' blocks
 // an inline style attribute. Each slide keeps its own alt; the figure's
 // aria-live is off so a change is not announced.
-const HERO_ROTATE_MS = 8000;
+const HERO_ROTATE_MS = 10000;
 function mountHeroRotator() {
   const figure = document.querySelector(".hero-rotator");
   if (!figure || figure.dataset.bound === "1") return;

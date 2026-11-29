@@ -174,6 +174,7 @@ async function assertPhotosSecurity(base, prefix) {
     assert.match(appJs, /pointerenter/);
     assert.match(appJs, /focusin/);
     assert.match(appJs, /mountHeroRotator/);
+    assert.match(appJs, /HERO_ROTATE_MS = 10000/);
     assert.doesNotMatch(appJs, /\beval\s*\(/);
     assert.doesNotMatch(appJs, /new Function/);
     assert.doesNotMatch(appJs, /\.style\./);
