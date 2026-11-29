@@ -16,6 +16,56 @@ function assertPhotoSrc(html, src) {
   assert.doesNotMatch(html, /__COMMUNITY_PHOTO_BASE__/);
 }
 
+function assertHeroRotator(html, prefix) {
+  const marker = 'class="feed-photo hero-rotator"';
+  const start = html.indexOf(marker);
+  assert.ok(start !== -1, 'community hero is a rotator');
+  const contentAt = html.indexOf('id="content"');
+  assert.ok(contentAt > start, 'rotator stays outside the polite live region');
+  const frame = html.slice(start, html.indexOf('</figure>', start));
+  assert.match(frame, /aria-live="off"/);
+  const imgs = [...frame.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
+  assert.equal(imgs.length, 3);
+  const file = (name) => prefix + '/photos/' + name;
+  assert.match(imgs[0], /class="is-current"/);
+  assert.match(imgs[0], new RegExp('src="' + file('amu-scene-rooftop-evening-1120.webp') + '"'));
+  assert.match(
+    imgs[0],
+    new RegExp(
+      file('amu-scene-rooftop-evening-640.webp') +
+        ' 640w, ' +
+        file('amu-scene-rooftop-evening-1120.webp') +
+        ' 1120w',
+    ),
+  );
+  assert.doesNotMatch(imgs[0], /loading="lazy"/);
+  assert.doesNotMatch(imgs[0], /aria-hidden/);
+  assert.match(imgs[1], /loading="lazy"/);
+  assert.match(imgs[1], /aria-hidden="true"/);
+  assert.match(imgs[1], new RegExp(file('amu-scene-studio-day-640.webp') + ' 640w'));
+  assert.match(imgs[1], new RegExp(file('amu-scene-studio-day-1120.webp') + ' 1120w'));
+  assert.match(imgs[1], /at a sunlit studio table/);
+  assert.match(imgs[2], /loading="lazy"/);
+  assert.match(imgs[2], /aria-hidden="true"/);
+  assert.match(imgs[2], new RegExp(file('amu-scene-lounge-night-640.webp') + ' 640w'));
+  assert.match(imgs[2], new RegExp(file('amu-scene-lounge-night-1120.webp') + ' 1120w'));
+  assert.match(imgs[2], /in an evening hotel lounge/);
+  for (const img of imgs) {
+    assert.match(img, /sizes="\(max-width: 720px\) calc\(100vw - 28px\), 720px"/);
+    assert.match(img, /width="1120"/);
+    assert.match(img, /height="630"/);
+    assert.match(img, /alt="Illustration of operators and humanoid agents/);
+  }
+  assert.match(
+    frame,
+    /<button type="button" class="hero-rotator-toggle" hidden aria-pressed="false" aria-controls="hero-rotator-frame">Pause illustrations<\/button>/,
+  );
+  assert.match(frame, /<figcaption>Illustration<\/figcaption>/);
+  assert.doesNotMatch(frame, /\sstyle=/);
+  assert.doesNotMatch(frame, /\son[a-z]+=/i);
+  assert.doesNotMatch(html, /<script\b(?![^>]*\bsrc=)/);
+}
+
 const CARTOON_PHOTOS = [
   'bots-venue.svg',
   'bots-hero.svg',
@@ -108,6 +158,33 @@ async function assertPhotosSecurity(base, prefix) {
   assert.match(shellHtml, /amu-scene-lounge-night-1120\.webp 1120w/);
   assert.match(shellHtml, /amu-scene-rooftop-evening-640\.webp 640w/);
   assert.match(shellHtml, /<figcaption>Illustration<\/figcaption>/);
+  assertHeroRotator(shellHtml, prefix);
+  const pageCsp = shell.headers.get('content-security-policy') || '';
+  assert.match(pageCsp, /script-src 'self'/);
+  assert.match(pageCsp, /style-src 'self'/);
+  assert.doesNotMatch(pageCsp, /unsafe-inline/);
+  assert.doesNotMatch(pageCsp, /unsafe-eval/);
+  if (prefix === '') {
+    const appRes = await fetch(root + '/community/app.js');
+    assert.equal(appRes.status, 200);
+    assert.match(appRes.headers.get('content-type') || '', /javascript/);
+    const appJs = await appRes.text();
+    assert.match(appJs, /prefers-reduced-motion: reduce/);
+    assert.match(appJs, /visibilitychange/);
+    assert.match(appJs, /pointerenter/);
+    assert.match(appJs, /focusin/);
+    assert.match(appJs, /mountHeroRotator/);
+    assert.match(appJs, /HERO_ROTATE_MS = 10000/);
+    assert.doesNotMatch(appJs, /\beval\s*\(/);
+    assert.doesNotMatch(appJs, /new Function/);
+    assert.doesNotMatch(appJs, /\.style\./);
+    const cssRes = await fetch(root + '/community/style.css');
+    assert.equal(cssRes.status, 200);
+    const css = await cssRes.text();
+    assert.match(css, /\.hero-rotator-frame \{[^}]*aspect-ratio: 16 \/ 9/);
+    assert.match(css, /prefers-reduced-motion: reduce/);
+    assert.match(css, /\.hero-rotator-toggle \{ display: none !important; \}/);
+  }
 }
 
 test('shell photos are served from site/photos and traversal is rejected', async () => {
