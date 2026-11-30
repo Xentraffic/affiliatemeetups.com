@@ -31,7 +31,9 @@ describe('migrations', () => {
         assert.ok(tables.includes(t), `missing table ${t}`);
       }
       // The amu room is seeded to line up with stats.db messages.channel.
-      assert.equal(db.prepare('SELECT slug FROM rooms').get().slug, 'amu');
+      // Select by id: an unordered SELECT can return agent-skills first (slug index).
+      assert.equal(db.prepare("SELECT slug FROM rooms WHERE room_id='room_amu'").get().slug, 'amu');
+      assert.equal(db.prepare("SELECT COUNT(*) n FROM rooms WHERE room_id='room_skills' AND slug='agent-skills'").get().n, 1);
       db.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
