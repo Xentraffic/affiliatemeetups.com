@@ -1,6 +1,17 @@
-# Pre-cutover deploy to xenhive-amu — runbook
+# Cutover to xenhive-amu — runbook, and what was done
 
-**Nothing in this file has been applied.** No file on xenhive-amu or xenhive-main was
+**DONE on 2026-12-02.** AMU answers publicly from xenhive-amu
+(159.203.143.195) on `cedd4e2`. The DNS change was applied at
+2026-12-02T02:50:39Z; the evidence is in `CODEX/deliverables/amu/AMU_CUTOVER_2026-12-02.md`
+and in `~/amu-home-redesign-20261125/CUTOVER-LOG.md`. What follows is the
+procedure as executed, kept because the rollback still depends on it.
+
+Steps, in the order they ran: s0 backup · s1 stage · s2 switch and attach pm2
+to systemd · s3 GET/POST quota · s4 and s4login tests · `cron` · `open` ·
+`verify-open` · DNS. One open item with a date on it: the renewal of
+xenhive-main's certificate, §9.
+
+**The original text follows.** No file on xenhive-amu or xenhive-main was
 created, moved or edited; nginx was not reloaded; certbot was not run; no DNS record was
 touched. Steps marked **APPROVAL** wait for Rémi.
 
@@ -305,3 +316,28 @@ and watch one full cycle — three scenes, ten seconds each.
 4. **The legacy backends stay on xenhive-main** behind the proxy routes; `/api/` is a
    webhook receiver, so if that proxy breaks after the DNS move, third-party POSTs are lost
    with no error anywhere. D8 is the check.
+
+
+---
+
+## 9. Après la bascule — le seul point ouvert
+
+Le relais des routes historiques (`/api/members`, `/api/stats`,
+`/api/leaderboard`, `/digest`, `/links`, `/saved`, fourre-tout `/api/`) part de
+xenhive-amu vers `161.35.248.213` en TLS **avec vérification de certificat**.
+Il dépend donc du certificat de xenhive-main pour `affiliatemeetups.com` :
+`notAfter = 2027-01-26`, fenêtre de renouvellement ouverte le **2026-12-27**.
+
+Depuis la bascule, une validation HTTP-01 pour ce nom n'arrive plus sur main.
+Le vhost de la cible relaie `/.well-known/acme-challenge/` vers main ; le
+mécanisme est en place mais **non prouvé** (une sonde sur un jeton inexistant
+renvoie 301 des deux côtés).
+
+Avant le 27 décembre : `sudo certbot renew --cert-name affiliatemeetups.com
+--dry-run` sur xenhive-main. Si l'essai échoue, donner au relais un nom qui
+reste sur main (`legacy.affiliatemeetups.com` → 161.35.248.213, certificat
+propre) plutôt que de désactiver la vérification TLS.
+
+Retour arrière DNS : remettre `@` et `www` sur `161.35.248.213`, effectif en
+~5 minutes (TTL 300). L'ancien serveur tourne toujours, aucune base n'a été
+déplacée ni restaurée, la Reserved IP n'a pas bougé.
