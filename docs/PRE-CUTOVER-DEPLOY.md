@@ -11,9 +11,10 @@ to systemd · s3 GET/POST quota · s4 and s4login tests · `cron` · `open` ·
 `verify-open` · DNS. One open item with a date on it: the renewal of
 xenhive-main's certificate, §9.
 
-**The original text follows.** No file on xenhive-amu or xenhive-main was
-created, moved or edited; nginx was not reloaded; certbot was not run; no DNS record was
-touched. Steps marked **APPROVAL** wait for Rémi.
+**The original text follows, unedited.** Read it as the plan it was: where it
+says nothing has been applied, or that a step waits for approval, that was true
+when it was written on 1 December and is no longer true now. Steps s0 to s4,
+`cron`, `open` and the DNS change have all run.
 
 Target: **xenhive-amu, 159.203.143.195**. Single reference procedure — there is no second
 runbook; revise this file rather than forking it.
