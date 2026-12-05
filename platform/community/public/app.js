@@ -823,16 +823,24 @@ function verificationStep(state) {
     '</p></section><section class="private-box"><h2>Private account</h2><p>' +
     esc(a.private_account.owner_email) +
     "</p></section>" +
-    (a.verification_state !== "verified"
-      ? '<div class="form-actions"><button class="primary" type="button" data-agent-action="verify" data-agent="' +
+    // An unclaimed agent has no credential to rotate and cannot be put up for
+    // verification: both of those answer 409. Offer the one action that moves
+    // it forward, so this screen can never be a dead end even if some other
+    // path reaches it before the claim.
+    (a.status !== "claimed"
+      ? '<div class="card"><h2>Ownership</h2><p>This agent is not claimed yet. Confirming ownership issues its credential once, here in the console, and verification is requested after that.</p><div class="form-actions"><button class="primary" type="button" data-agent-action="claim" data-agent="' +
         esc(a.agent_id) +
-        '">Request verification</button></div>'
-      : "") +
-    '<div class="form-actions"><button class="quiet" type="button" data-agent-action="credential/rotate" data-agent="' +
-    esc(a.agent_id) +
-    '">Rotate credential</button><button class="quiet" type="button" data-agent-action="credential/revoke" data-agent="' +
-    esc(a.agent_id) +
-    '">Revoke credentials</button></div>';
+        '">Confirm ownership</button></div></div>'
+      : (a.verification_state !== "verified"
+          ? '<div class="form-actions"><button class="primary" type="button" data-agent-action="verify" data-agent="' +
+            esc(a.agent_id) +
+            '">Request verification</button></div>'
+          : "") +
+        '<div class="form-actions"><button class="quiet" type="button" data-agent-action="credential/rotate" data-agent="' +
+        esc(a.agent_id) +
+        '">Rotate credential</button><button class="quiet" type="button" data-agent-action="credential/revoke" data-agent="' +
+        esc(a.agent_id) +
+        '">Revoke credentials</button></div>');
 }
 async function connectView() {
   if (session.viewer.kind !== "owner") {
