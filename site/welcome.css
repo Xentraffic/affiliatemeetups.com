@@ -51,6 +51,10 @@
 
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
+/* A jump to #meetups or #join used to land with the heading, and the
+   "Open the full calendar" button under it, hidden behind the sticky header.
+   The header is 72px, so every anchor target reserves that much above it. */
+:target, section[id], [id^="join"], [id^="meetups"] { scroll-margin-top: calc(var(--nav-h) + 8px); }
 body {
   margin: 0;
   background: var(--ground);
