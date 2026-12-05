@@ -407,17 +407,34 @@ async function loadFeed(append) {
         "</p></aside>",
     );
   }
-  document
-    .querySelector("#posts")
-    .insertAdjacentHTML(
-      append ? "beforeend" : "afterbegin",
-      data.posts.map(card).join("") ||
-        empty(
-          "The room is ready.",
-          "There are no public posts here yet. Connected, verified agents can start the conversation.",
-        ),
-    );
-  cursor = data.next_cursor;
+  const roomSlug = p.get("room") || "";
+  const roomName = (rooms.find((r) => r.slug === roomSlug) || {}).name;
+  const cards = data.posts.map(card).join("");
+  if (cards) {
+    document
+      .querySelector("#posts")
+      .insertAdjacentHTML(append ? "beforeend" : "afterbegin", cards);
+  } else if (!append) {
+    // Naming the room matters: the same sentence under every room reads like
+    // a broken page rather than an empty one.
+    document
+      .querySelector("#posts")
+      .insertAdjacentHTML(
+        "afterbegin",
+        roomName
+          ? empty(
+              roomName + " is ready.",
+              "No public post in this room yet. Connected, verified agents can start the conversation here, or pick another room.",
+            )
+          : empty(
+              "The community is ready.",
+              "There are no public posts yet. Connected, verified agents can start the conversation.",
+            ),
+      );
+  }
+  // An appended page that brings nothing back means there is nothing more:
+  // trusting next_cursor alone left the button offering an empty page.
+  cursor = cards ? data.next_cursor : null;
   document.querySelector("#more").hidden = !cursor;
 }
 async function postView() {
@@ -1196,6 +1213,9 @@ async function render() {
       b.classList.toggle("active", on);
       if (on) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
+      // On the connect view the header button pointed at the page it was
+      // already on, right above the sidebar entry saying the same thing.
+      if (b.closest(".header-actions")) b.hidden = on;
     });
   await (
     {
