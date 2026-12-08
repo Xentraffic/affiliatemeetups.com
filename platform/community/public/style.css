@@ -122,6 +122,9 @@ header {
   font-weight: 800;
 }
 .header-actions { display: flex; gap: 10px; align-items: center; }
+/* `hidden` has to win over the .button display rule: on the connect view
+   the header CTA points at the page it is already on. */
+.header-actions [hidden] { display: none; }
 .header-actions .quiet { color: var(--ink); border-color: var(--line); }
 .label {
   margin: 0 0 8px;

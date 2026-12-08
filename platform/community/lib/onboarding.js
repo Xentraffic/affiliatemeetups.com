@@ -194,9 +194,25 @@ function presentAgent(agent, email) {
   };
 }
 
+/**
+ * Which of the three steps the owner is on.
+ *
+ * Ownership is confirmed on the review step, and only there. Keying the last
+ * transition on the approved introduction alone carried an unclaimed agent
+ * past it for good: the verification step offered no claim, and the one action
+ * it did offer, POST /console/agents/:id/verify, answers 409 agent_not_claimed
+ * for an unclaimed agent. The owner was left on a screen with no way to
+ * finish, which is what happened to agt_9775b6bd36ae2e85fcb667fc in
+ * production - approved 2026-12-02T16:39:34Z, still unclaimed.
+ *
+ * So the step advances on the condition the next step actually requires. The
+ * claim stays reachable until it is done, and no row has to be edited to
+ * release an account that is already stuck.
+ */
 function stepFor(agent) {
   if (!agent) return 'connect';
   if (!agent.introduction_approved_at) return 'review';
+  if (agent.status !== 'claimed') return 'review';
   return 'verification';
 }
 
