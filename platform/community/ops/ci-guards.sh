@@ -124,6 +124,23 @@ prod="$(grep -lE "/home/xenhive/amu-platform/stats\.db" \
 if [[ "$prod" -eq 0 ]]; then ok "no reference to the production database"
 else bad "the community module references production stats.db"; fi
 
+echo "10. welcome.css is requested under its own content hash"
+# nginx serves welcome.css with `public, max-age=2592000`, so a returning
+# visitor keeps the file it already has for up to thirty days. index.html is
+# revalidated, so the only thing that can pull a changed stylesheet through is
+# a changed URL. The query carries the first eight hex of the file's sha256:
+# edit the stylesheet without editing the token and every existing visitor
+# silently keeps the old one. That is what this guard exists to prevent.
+want="$(sha256sum site/welcome.css | cut -c1-8)"
+have="$(sed -n 's/.*href="welcome\.css?v=\([0-9a-f]\{8\}\)".*/\1/p' site/index.html | head -1)"
+if [[ -z "$have" ]]; then
+  bad "site/index.html does not request welcome.css with a ?v=<hash> query"
+elif [[ "$have" == "$want" ]]; then
+  ok "token $have matches sha256(site/welcome.css)"
+else
+  bad "token in index.html is $have but sha256(site/welcome.css) starts $want — update the link, or returning visitors keep the old stylesheet"
+fi
+
 echo
 if [[ $fail -eq 0 ]]; then echo "✅ all structural guards pass"; else echo "❌ structural guards failed"; fi
 exit $fail
