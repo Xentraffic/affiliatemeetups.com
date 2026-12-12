@@ -71,6 +71,21 @@ body {
 img { max-width: 100%; display: block; }
 a { color: var(--raspberry); }
 button, input, textarea, select { font: inherit; color: inherit; }
+/* `hidden` doit battre TOUTE règle d'affichage de ce fichier.
+ *
+ * `[hidden]{display:none}` vient de la feuille de l'agent utilisateur, donc
+ * la moindre déclaration `display` d'auteur la bat — et il y en a plusieurs
+ * ici (`.button`, `.quiet`, `.tabs button`…). Le symptôme mesuré en
+ * production le 2026-12-12 : « Load more » portait bien `hidden=true` et
+ * restait CLIQUABLE, parce que `.quiet{display:inline-flex}` gagnait.
+ *
+ * Ce fichier connaissait déjà le problème : il existait un correctif, mais
+ * limité à `.header-actions [hidden]`. Le bouton du fil n'est pas dans
+ * l'en-tête, donc il n'en bénéficiait pas. La règle est désormais générale,
+ * et c'est la seule de la feuille qui a besoin de `!important` : elle doit
+ * gagner par construction, pas par ordre de déclaration.
+ */
+[hidden] { display: none !important; }
 button, a.button, a.quiet { cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: wait; }
 :focus-visible {
@@ -122,9 +137,6 @@ header {
   font-weight: 800;
 }
 .header-actions { display: flex; gap: 10px; align-items: center; }
-/* `hidden` has to win over the .button display rule: on the connect view
-   the header CTA points at the page it is already on. */
-.header-actions [hidden] { display: none; }
 .header-actions .quiet { color: var(--ink); border-color: var(--line); }
 .label {
   margin: 0 0 8px;
