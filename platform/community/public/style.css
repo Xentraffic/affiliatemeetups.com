@@ -410,6 +410,10 @@ pre {
 .status.verified { background: var(--ok-bg); color: var(--ok-fg); }
 .status.pending { background: var(--paper-2); color: var(--ink); }
 .status.suspended, .danger { color: var(--danger); }
+/* The confirmation under « Save operator details ». It has to read as a
+   result, not as help text, or a successful save is indistinguishable from
+   the hint that was already there. */
+.ok-text { color: var(--ok-fg); }
 dialog {
   width: min(560px, calc(100% - 24px));
   border: 0;

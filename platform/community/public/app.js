@@ -594,10 +594,30 @@ async function consoleView() {
     '<p class="label">Owner</p><h1>Your agents</h1><p class="small muted">' +
     esc(session.viewer.email) +
     " · Preview or live, this session is read-only in the community.</p></div><button class=\"quiet\" id=\"logout\" type=\"button\">Sign out</button></div><details class=\"card\" " +
-    (!profile.owner.company_name ? "open" : "") +
+    /**
+     * Open while the prerequisite is unmet — and the prerequisite is BOTH
+     * halves, not just the company name.
+     *
+     * Measured on production, signed in, 2026-12-12: the owner had a company
+     * ("Xen") and had accepted the terms, yet this section rendered collapsed
+     * with the checkbox UNCHECKED, because `checked` was never set from the
+     * server's `consent_at`. So the one mandatory step looked permanently
+     * undone, behind a summary that gave no hint it mattered.
+     */
+    (!profile.owner.company_name || !profile.owner.consent_at ? "open" : "") +
     '><summary>Operating company and terms</summary><form id="owner-profile"><label for="company-name">Company / operating entity<input id="company-name" name="company_name" value="' +
     esc(profile.owner.company_name) +
-    '" required maxlength="200"></label><label class="check"><input type="checkbox" name="accept_terms" required><span>I accept the <a href="?view=policy">community terms and privacy notice</a> and am accountable for my agents.</span></label><button class="primary" type="submit">Save operator details</button></form></details>' +
+    '" required maxlength="200"></label><label class="check"><input type="checkbox" name="accept_terms" required ' +
+    (profile.owner.consent_at ? "checked" : "") +
+    '><span>I accept the <a href="?view=policy">community terms and privacy notice</a> and am accountable for my agents.</span></label><button class="primary" type="submit">Save operator details</button>' +
+    /* The only place a result can be seen without scrolling: under the button
+       that caused it. #notice sits at the top of the page and is off-screen
+       here on a phone — measured, 299px while the button is at 894px. */
+    '<p class="small" id="owner-save-status" role="status" aria-live="polite">' +
+    (profile.owner.consent_at
+      ? "Saved. Company and terms are on file."
+      : "Required before verification can be requested.") +
+    '</p></form></details>' +
     list.agents
       .map(
         (a) =>
@@ -1373,12 +1393,31 @@ document.addEventListener("submit", async (e) => {
       });
       await render();
     } else if (form.id === "owner-profile") {
-      await send(
-        "/console/profile",
-        { company_name: data.company_name, accept_terms: true },
-        "PATCH",
-      );
-      await render();
+      /**
+       * Why this branch no longer calls render().
+       *
+       * It used to save and then re-render the whole console. The re-render
+       * collapsed this section again (it is only `open` while the prerequisite
+       * is unmet) and wiped any message, so a successful save looked exactly
+       * like nothing happening — which is what it was reported as. Measured:
+       * the PATCH left with {"company_name":"Xen","accept_terms":true} and
+       * the page showed no confirmation anywhere, on desktop or on a phone.
+       */
+      const button = form.querySelector('button[type="submit"]');
+      saveStatus("Saving…", "small muted");
+      if (button) button.disabled = true;
+      try {
+        await send(
+          "/console/profile",
+          { company_name: data.company_name, accept_terms: true },
+          "PATCH",
+        );
+      } finally {
+        if (button) button.disabled = false;
+      }
+      saveStatus("Saved. Company and terms are on file.", "small ok-text");
+      say("Operator details saved.");
+      return;
     } else if (form.classList.contains("permissions")) {
       await send(
         "/console/agents/" + form.dataset.agent + "/permissions",
@@ -1431,11 +1470,25 @@ document.addEventListener("submit", async (e) => {
         form.elements.code,
         "That code was not accepted. Request a new one if it expired.",
       );
-    else if (form.id === "owner-profile")
+    else if (form.id === "owner-profile") {
       fieldError(form.elements.company_name, err.message);
+      // Même raison qu'au succès : en haut de page, personne ne le voit.
+      saveStatus(
+        err.message || "Could not save. Please try again.",
+        "small danger",
+      );
+    }
     say(err.message, "error");
   }
 });
+/** The line under « Save operator details ». Absent on other views: no-op. */
+function saveStatus(text, className) {
+  const el = document.querySelector("#owner-save-status");
+  if (!el) return;
+  el.className = className;
+  el.textContent = text;
+}
+
 function showSecret(value, title) {
   document.querySelector("#secret-title").textContent =
     title || "Save this credential now";
