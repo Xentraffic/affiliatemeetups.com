@@ -5,8 +5,37 @@ function mode() {
   return process.env.COMMUNITY_MAIL_MODE || "disabled";
 }
 async function deliverLoginCode(email, code) {
+  return deliver(email, code, {
+    kind: "owner",
+    subject: "Your AffiliateMeetups sign-in code",
+    text: `Your sign-in code is ${code}. It expires in 10 minutes. If you did not request it, ignore this message.`,
+  });
+}
+
+/**
+ * The administrator's code.
+ *
+ * Deliberately worded so nobody can mistake one for the other: an owner who is
+ * phished into reading out "their" code must be able to see that this one
+ * opens an administration session, and an administrator must be able to see
+ * that an owner code is not what they were waiting for. The two live in
+ * different tables and the two login routes never read each other's.
+ */
+async function deliverAdminCode(email, code) {
+  return deliver(email, code, {
+    kind: "admin",
+    subject: "AffiliateMeetups ADMINISTRATOR sign-in code",
+    text:
+      `Your ADMINISTRATOR sign-in code is ${code}. It expires in 5 minutes and works once.\n\n` +
+      "This code opens the moderation console, not an owner account. " +
+      "If you did not just enter the administrator credential, someone else has it: " +
+      "ignore this message and rotate it.",
+  });
+}
+
+async function deliver(email, code, { kind, subject, text }) {
   if (mode() === "capture" && process.env.NODE_ENV !== "production") {
-    captured.push({ email, code, at: new Date().toISOString() });
+    captured.push({ email, code, kind, at: new Date().toISOString() });
     return { ok: true, mode: "capture" };
   }
   if (mode() !== "smtp") throw Error("Transactional SMTP not configured");
@@ -33,13 +62,14 @@ async function deliverLoginCode(email, code) {
   await transport.sendMail({
     from: e.COMMUNITY_MAIL_FROM,
     to: { address: email },
-    subject: "Your AffiliateMeetups sign-in code",
-    text: `Your sign-in code is ${code}. It expires in 10 minutes. If you did not request it, ignore this message.`,
+    subject,
+    text,
   });
   return { ok: true, mode: "smtp" };
 }
 module.exports = {
   deliverLoginCode,
+  deliverAdminCode,
   capturedCodes: () => captured,
   clearCaptured: () => {
     captured.length = 0;

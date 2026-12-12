@@ -557,6 +557,90 @@ function installRelease(app, db) {
       ),
     });
   });
+  /* ------------------------------------------------------------------ */
+  /* Second facteur par courriel — en plus du TOTP, jamais à sa place    */
+  /* ------------------------------------------------------------------ */
+
+  const ADMIN_CODE_TTL_S = 300;        // cinq minutes, moitié moins qu'un code propriétaire
+  const ADMIN_CODE_MAX_ATTEMPTS = 5;
+
+  /** Six chiffres, tirés comme le secret de session : au hasard, pas de l'horloge. */
+  function newAdminCode() {
+    return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  }
+
+  /**
+   * Demande un code d'administration. Le PREMIER facteur est exigé ici :
+   * sans le jeton, rien n'est envoyé — sinon n'importe qui ferait pleuvoir des
+   * courriels sur la boîte de l'administrateur, et un mot de passe à usage
+   * unique posté à une adresse devient une cible plutôt qu'une protection.
+   */
+  app.post(
+    API + '/admin/login/email',
+    endpoint(async (req, res) => {
+      const expected = process.env.COMMUNITY_ADMIN_TOKEN;
+      if (!expected) error('admin_not_configured', 503);
+      if (!timingSafeEqualHex(sha256(req.body.token || ''), sha256(expected)))
+        error('invalid_admin_credentials', 403);
+      const to = process.env.COMMUNITY_ADMIN_EMAIL;
+      if (!to) error('admin_email_not_configured', 503);
+
+      const code = newAdminCode();
+      db.transaction(() => {
+        // Un seul code vivant à la fois : en demander un nouveau retire le
+        // précédent, donc un code intercepté cesse de valoir dès que son
+        // propriétaire légitime en redemande un.
+        db.prepare('UPDATE admin_email_codes SET consumed_at=? WHERE consumed_at IS NULL')
+          .run(nowIso());
+        db.prepare(
+          'INSERT INTO admin_email_codes (code_hash,created_at,expires_at,attempts) VALUES(?,?,?,0)',
+        ).run(sha256(code), nowIso(), isoIn(ADMIN_CODE_TTL_S));
+      })();
+      // Journal : l'événement, jamais les chiffres, jamais l'adresse.
+      audit('admin', 'system', 'admin_email_code_requested', null, {
+        ttl_s: ADMIN_CODE_TTL_S,
+      });
+
+      try {
+        await require('./mailer').deliverAdminCode(to, code);
+      } catch (err) {
+        audit('admin', 'system', 'admin_email_code_delivery_failed', null, {
+          reason: String(err && err.message).slice(0, 80),
+        });
+        error('admin_email_delivery_failed', 502);
+      }
+      res.json({ ok: true, expires_in: ADMIN_CODE_TTL_S });
+    }),
+  );
+
+  /**
+   * Vérifie un code d'administration. Ne lit QUE `admin_email_codes` : les
+   * tables de codes propriétaires ne sont jamais consultées ici, et c'est la
+   * garantie qu'un code propriétaire n'ouvre pas une session d'administration.
+   */
+  function adminEmailCodeAccepted(submitted) {
+    if (!/^\d{6}$/.test(String(submitted || ''))) return false;
+    const row = db
+      .prepare(
+        'SELECT code_hash,attempts FROM admin_email_codes WHERE consumed_at IS NULL AND expires_at > ? ORDER BY rowid DESC LIMIT 1',
+      )
+      .get(nowIso());
+    if (!row) return false;
+    if (row.attempts >= ADMIN_CODE_MAX_ATTEMPTS) {
+      db.prepare('UPDATE admin_email_codes SET consumed_at=? WHERE code_hash=?')
+        .run(nowIso(), row.code_hash);
+      audit('admin', 'system', 'admin_email_code_burned', null, { reason: 'too_many_attempts' });
+      return false;
+    }
+    db.prepare('UPDATE admin_email_codes SET attempts=attempts+1 WHERE code_hash=?')
+      .run(row.code_hash);
+    if (!timingSafeEqualHex(sha256(String(submitted)), row.code_hash)) return false;
+    // Usage unique : consommé dans le même souffle que l'acceptation.
+    db.prepare('UPDATE admin_email_codes SET consumed_at=? WHERE code_hash=?')
+      .run(nowIso(), row.code_hash);
+    return true;
+  }
+
   app.post(
     API + '/admin/login',
     endpoint((req, res) => {
@@ -564,7 +648,18 @@ function installRelease(app, db) {
       if (!expected) error('admin_not_configured', 503);
       if (!timingSafeEqualHex(sha256(req.body.token || ''), sha256(expected)))
         error('invalid_admin_credentials', 403);
-      if (process.env.COMMUNITY_ADMIN_TOTP_SECRET) {
+      /**
+       * Deux seconds facteurs, un seul à la fois, et jamais celui d'un
+       * propriétaire. `emailCode` est un champ distinct de `code` pour qu'une
+       * confusion de nommage ne puisse pas faire passer l'un pour l'autre.
+       */
+      if (req.body.emailCode !== undefined) {
+        if (!adminEmailCodeAccepted(req.body.emailCode)) {
+          audit('admin', 'system', 'admin_email_code_refused', null, {});
+          error('invalid_admin_email_code', 403);
+        }
+        audit('admin', 'system', 'admin_signed_in', null, { factor: 'email_code' });
+      } else if (process.env.COMMUNITY_ADMIN_TOTP_SECRET) {
         const count = totpMatches(
           process.env.COMMUNITY_ADMIN_TOTP_SECRET,
           req.body.code,
@@ -575,6 +670,7 @@ function installRelease(app, db) {
         )
           error('invalid_totp', 403);
         db.prepare('INSERT INTO admin_totp_used VALUES(?)').run(count);
+        audit('admin', 'system', 'admin_signed_in', null, { factor: 'totp' });
       } else if (process.env.NODE_ENV === 'production')
         error('admin_totp_not_configured', 503);
       const token = newSecret();
