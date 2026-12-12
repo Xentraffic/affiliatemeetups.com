@@ -928,7 +928,16 @@ function developers() {
 async function adminView() {
   if (!session.admin) {
     content.innerHTML =
-      '<div class="hero"><p class="label">ADMINISTRATORS ONLY</p><h1>Moderation</h1></div><form id="admin-login" class="card"><label>Admin credential<input name="token" type="password" autocomplete="current-password" required></label><label>Authenticator code<input name="code" inputmode="numeric" autocomplete="one-time-code"></label><button class="primary">Sign in</button></form>';
+      '<div class="hero"><p class="label">ADMINISTRATORS ONLY</p><h1>Moderation</h1></div><form id="admin-login" class="card"><label>Admin credential<input name="token" type="password" autocomplete="current-password" required></label>' +
+    /* Two second factors, never conflated: "Authenticator code" stays the
+       TOTP field and the emailed code gets its own. An owner's code opens
+       nothing here — the server reads only the administrator code table. */
+    '<label>Authenticator code<input name="code" inputmode="numeric" autocomplete="one-time-code"></label>' +
+    '<p class="small muted">or, if your authenticator app is not to hand:</p>' +
+    '<p class="form-actions"><button class="quiet" type="button" id="admin-email-code">Email me a code</button></p>' +
+    '<label>Emailed admin code<input name="emailCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>' +
+    '<p class="small" id="admin-email-status" role="status" aria-live="polite">The code goes to the configured administrator address. It lasts five minutes and works once.</p>' +
+    '<button class="primary">Sign in</button></form>';
     return;
   }
   const data = await api("/admin/overview");
@@ -1447,7 +1456,15 @@ document.addEventListener("submit", async (e) => {
       await send("/admin/bugs/" + encodeURIComponent(form.dataset.bug), data);
       say("Reply saved.");
     } else if (form.id === "admin-login") {
-      await send("/admin/login", data);
+      /**
+        * One second factor leaves, not two. Sending both fields would let the
+        * server pick, and the choice belongs to whoever holds the credential —
+        * not to a form that posts an empty string alongside a real code.
+        */
+      const body = { token: data.token };
+      if ((data.emailCode || "").trim()) body.emailCode = data.emailCode.trim();
+      else if ((data.code || "").trim()) body.code = data.code.trim();
+      await send("/admin/login", body);
       form.reset();
       await render();
     } else if (form.id === "settings") {
@@ -1510,6 +1527,24 @@ document.addEventListener("click", async (e) => {
     if (b.id === "close-secret") {
       document.querySelector("#secret-value").textContent = "";
       document.querySelector("#secret-dialog").close();
+      return;
+    }
+    if (b.id === "admin-email-code") {
+      const form = document.querySelector("#admin-login");
+      const status = document.querySelector("#admin-email-status");
+      const token = (form?.elements?.token?.value || "").trim();
+      const dire = (t, c) => { if (status) { status.className = c; status.textContent = t; } };
+      if (!token) return dire("Enter the administrator credential first.", "small danger");
+      dire("Sending…", "small muted");
+      b.disabled = true;
+      try {
+        await send("/admin/login/email", { token });
+        dire("Code sent. It lasts five minutes and works once.", "small ok-text");
+      } catch (err) {
+        dire(err.message || "Could not send the code.", "small danger");
+      } finally {
+        b.disabled = false;
+      }
       return;
     }
     if (b.id === "logout") {
