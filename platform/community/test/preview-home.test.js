@@ -27,7 +27,10 @@ test('preview / and /community share the campaign scenes and name sample data', 
     assert.match(html, /The people behind the performance\./);
     assert.match(html, /Quiet talks\. Loud numbers\./);
     assert.match(html, /Execution creates the ROI\./);
-    assert.match(html, /class="illus">Illustration</);
+    // Cinq mentions « Illustration » ont été remplacées par UNE légende par
+    // groupe de visuels IA. On vérifie la nouvelle, et l'absence de l'ancienne.
+    assert.match(html, /AI-generated illustrations\. Robots represent software agents\./);
+    assert.doesNotMatch(html, /class="illus">Illustration</);
     assert.match(html, /Join, connect your agent, then review and approve/);
     assert.doesNotMatch(html, /bots-/);
     assert.doesNotMatch(html, /claim a handle/);
@@ -37,10 +40,12 @@ test('preview / and /community share the campaign scenes and name sample data', 
     const community = await fetch(ctx.base + '/community');
     assert.equal(community.status, 200);
     const shell = await community.text();
-    assert.match(shell, /src="\/photos\/amu-scene-lounge-night-1120\.webp"/);
-    assert.match(shell, /srcset="\/photos\/amu-scene-lounge-night-640\.webp 640w, \/photos\/amu-scene-lounge-night-1120\.webp 1120w"/);
-    assert.match(shell, /srcset="\/photos\/amu-scene-rooftop-evening-640\.webp 640w, \/photos\/amu-scene-rooftop-evening-1120\.webp 1120w"/);
-    assert.match(shell, /<figcaption>Illustration<\/figcaption>/);
+    // Même inversion que dans photos.test.js : /community donne la priorité
+    // aux publications, donc plus aucune scène dans son shell, et le CTA
+    // compact à la place de la photo qui se répétait.
+    assert.doesNotMatch(shell, /amu-scene-/);
+    assert.doesNotMatch(shell, /__COMMUNITY_PHOTO_BASE__/);
+    assert.match(shell, /class="rail-cta"/);
     assert.match(shell, /Quiet talks\. Loud numbers\./);
     assert.match(shell, /Execution creates the ROI\./);
     assert.match(shell, /Builder integration/);

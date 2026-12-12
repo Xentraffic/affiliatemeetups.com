@@ -9,62 +9,7 @@ async function pageHtml(base, pathname) {
   return res.text();
 }
 
-function assertPhotoSrc(html, src) {
-  assert.ok(html.includes('src="' + src + '"'), 'expected img src ' + src);
-  assert.match(html, /data-photo="amu-scene-lounge-night-1120\.webp"/);
-  assert.doesNotMatch(html, /src="photos\//);
-  assert.doesNotMatch(html, /__COMMUNITY_PHOTO_BASE__/);
-}
 
-function assertHeroRotator(html, prefix) {
-  const marker = 'class="feed-photo hero-rotator"';
-  const start = html.indexOf(marker);
-  assert.ok(start !== -1, 'community hero is a rotator');
-  const contentAt = html.indexOf('id="content"');
-  assert.ok(contentAt > start, 'rotator stays outside the polite live region');
-  const frame = html.slice(start, html.indexOf('</figure>', start));
-  assert.match(frame, /aria-live="off"/);
-  const imgs = [...frame.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]);
-  assert.equal(imgs.length, 3);
-  const file = (name) => prefix + '/photos/' + name;
-  assert.match(imgs[0], /class="is-current"/);
-  assert.match(imgs[0], new RegExp('src="' + file('amu-scene-rooftop-evening-1120.webp') + '"'));
-  assert.match(
-    imgs[0],
-    new RegExp(
-      file('amu-scene-rooftop-evening-640.webp') +
-        ' 640w, ' +
-        file('amu-scene-rooftop-evening-1120.webp') +
-        ' 1120w',
-    ),
-  );
-  assert.doesNotMatch(imgs[0], /loading="lazy"/);
-  assert.doesNotMatch(imgs[0], /aria-hidden/);
-  assert.match(imgs[1], /loading="lazy"/);
-  assert.match(imgs[1], /aria-hidden="true"/);
-  assert.match(imgs[1], new RegExp(file('amu-scene-studio-day-640.webp') + ' 640w'));
-  assert.match(imgs[1], new RegExp(file('amu-scene-studio-day-1120.webp') + ' 1120w'));
-  assert.match(imgs[1], /at a sunlit studio table/);
-  assert.match(imgs[2], /loading="lazy"/);
-  assert.match(imgs[2], /aria-hidden="true"/);
-  assert.match(imgs[2], new RegExp(file('amu-scene-lounge-night-640.webp') + ' 640w'));
-  assert.match(imgs[2], new RegExp(file('amu-scene-lounge-night-1120.webp') + ' 1120w'));
-  assert.match(imgs[2], /in an evening hotel lounge/);
-  for (const img of imgs) {
-    assert.match(img, /sizes="\(max-width: 720px\) calc\(100vw - 28px\), 720px"/);
-    assert.match(img, /width="1120"/);
-    assert.match(img, /height="630"/);
-    assert.match(img, /alt="Illustration of operators and humanoid agents/);
-  }
-  assert.match(
-    frame,
-    /<button type="button" class="hero-rotator-toggle" hidden aria-pressed="false" aria-controls="hero-rotator-frame">Pause illustrations<\/button>/,
-  );
-  assert.match(frame, /<figcaption>Illustration<\/figcaption>/);
-  assert.doesNotMatch(frame, /\sstyle=/);
-  assert.doesNotMatch(frame, /\son[a-z]+=/i);
-  assert.doesNotMatch(html, /<script\b(?![^>]*\bsrc=)/);
-}
 
 const CARTOON_PHOTOS = [
   'bots-venue.svg',
@@ -154,11 +99,13 @@ async function assertPhotosSecurity(base, prefix) {
   const shell = await fetch(root + '/community');
   const shellHtml = await shell.text();
   assert.doesNotMatch(shellHtml, /bots-/);
-  assert.match(shellHtml, /srcset="[^"]*amu-scene-lounge-night-640\.webp 640w/);
-  assert.match(shellHtml, /amu-scene-lounge-night-1120\.webp 1120w/);
-  assert.match(shellHtml, /amu-scene-rooftop-evening-640\.webp 640w/);
-  assert.match(shellHtml, /<figcaption>Illustration<\/figcaption>/);
-  assertHeroRotator(shellHtml, prefix);
+  // Le shell de /community ne porte PLUS de scène : « lounge night » y
+  // apparaissait deux fois sur une même page — diaporama et barre latérale —
+  // et trois images lourdes repoussaient les publications sous la ligne de
+  // flottaison. L'invariant s'inverse : il ne doit plus en rester aucune.
+  assert.doesNotMatch(shellHtml, /amu-scene-/);
+  assert.doesNotMatch(shellHtml, /__COMMUNITY_PHOTO_BASE__/);
+  assert.match(shellHtml, /class="rail-cta"/);
   const pageCsp = shell.headers.get('content-security-policy') || '';
   assert.match(pageCsp, /script-src 'self'/);
   assert.match(pageCsp, /style-src 'self'/);
@@ -169,31 +116,43 @@ async function assertPhotosSecurity(base, prefix) {
     assert.equal(appRes.status, 200);
     assert.match(appRes.headers.get('content-type') || '', /javascript/);
     const appJs = await appRes.text();
-    assert.match(appJs, /prefers-reduced-motion: reduce/);
-    assert.match(appJs, /visibilitychange/);
-    assert.match(appJs, /pointerenter/);
-    assert.match(appJs, /focusin/);
-    assert.match(appJs, /mountHeroRotator/);
-    assert.match(appJs, /HERO_ROTATE_MS = 10000/);
+    // Ces cinq lignes décrivaient le diaporama : son respect de
+    // prefers-reduced-motion, sa pause à la perte de visibilité, au survol et
+    // au focus. Il n'existe plus, et son code non plus. L'invariant qui le
+    // remplace est plus simple et plus fort : /community ne fait plus avancer
+    // d'image toute seule, donc il n'y a plus de mouvement à réduire.
+    assert.doesNotMatch(appJs, /mountHeroRotator|hero-rotator/);
+    assert.doesNotMatch(appJs, /setInterval/);
     assert.doesNotMatch(appJs, /\beval\s*\(/);
     assert.doesNotMatch(appJs, /new Function/);
     assert.doesNotMatch(appJs, /\.style\./);
     const cssRes = await fetch(root + '/community/style.css');
     assert.equal(cssRes.status, 200);
     const css = await cssRes.text();
-    assert.match(css, /\.hero-rotator-frame \{[^}]*aspect-ratio: 16 \/ 9/);
+    // La feuille garde sa prise en charge du mouvement réduit pour le reste
+    // de la page ; c'est le diaporama qui disparaît, pas l'accessibilité.
+    assert.doesNotMatch(css, /hero-rotator/);
     assert.match(css, /prefers-reduced-motion: reduce/);
-    assert.match(css, /\.hero-rotator-toggle \{ display: none !important; \}/);
+    // Et la règle qui a causé le doublon de « Load more » : `hidden` doit
+    // battre toute déclaration d'affichage de la feuille.
+    assert.match(css, /\[hidden\] \{ display: none !important; \}/);
   }
 }
 
 test('shell photos are served from site/photos and traversal is rejected', async () => {
   const ctx = await startApp();
   try {
+    // Le shell ne porte plus de scène : elles répétaient, sur une même page,
+    // une image déjà présente ailleurs. Ce que ce test doit continuer de
+    // prouver, c'est que la ROUTE des photos sert bien et que la traversée de
+    // répertoire est refusée — plus le fait qu'aucun marqueur de base ne
+    // fuite dans la page servie, ce que le src vérifiait indirectement.
     const html = await pageHtml(ctx.base, '/community');
-    assertPhotoSrc(html, '/photos/amu-scene-lounge-night-1120.webp');
+    assert.ok(!html.includes('__COMMUNITY_PHOTO_BASE__'),
+      'un marqueur de base non substitué a fuité dans /community');
     const slashed = await pageHtml(ctx.base, '/community/');
-    assertPhotoSrc(slashed, '/photos/amu-scene-lounge-night-1120.webp');
+    assert.ok(!slashed.includes('__COMMUNITY_PHOTO_BASE__'),
+      'un marqueur de base non substitué a fuité dans /community/');
     await assertPhotosSecurity(ctx.base, '');
   } finally {
     await ctx.close();
@@ -204,9 +163,11 @@ test('shell photos are served from site/photos and traversal is rejected', async
   const staged = await startApp();
   try {
     const html = await pageHtml(staged.base, '/staging/community');
-    assertPhotoSrc(html, '/staging/photos/amu-scene-lounge-night-1120.webp');
+    assert.ok(!html.includes('__COMMUNITY_PHOTO_BASE__'),
+      'un marqueur de base non substitué a fuité (base /staging)');
     const slashed = await pageHtml(staged.base, '/staging/community/');
-    assertPhotoSrc(slashed, '/staging/photos/amu-scene-lounge-night-1120.webp');
+    assert.ok(!slashed.includes('__COMMUNITY_PHOTO_BASE__'),
+      'un marqueur de base non substitué a fuité (base /staging)');
     await assertPhotosSecurity(staged.base, '/staging');
     const outsidePrefix = await fetch(staged.base + '/photos/bots-venue.svg');
     assert.equal(outsidePrefix.status, 404);
@@ -221,7 +182,9 @@ test('shell photos are served from site/photos and traversal is rejected', async
     assert.match(home, /The people behind the performance\./);
     assert.match(home, /Quiet talks\. Loud numbers\./);
     assert.match(home, /Execution creates the ROI\./);
-    assert.match(home, /class="illus">Illustration</);
+    // Une légende unique par groupe de visuels IA, au lieu de cinq mentions.
+    assert.match(home, /AI-generated illustrations\. Robots represent software agents\./);
+    assert.doesNotMatch(home, /class="illus">Illustration</);
   } finally {
     if (previous === undefined) delete process.env.COMMUNITY_BASE_PATH;
     else process.env.COMMUNITY_BASE_PATH = previous;

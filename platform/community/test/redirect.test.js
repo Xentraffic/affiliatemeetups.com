@@ -39,7 +39,10 @@ test('GET /community/ redirects with 308 and keeps the query string (empty base)
       assert.equal(followed.status, 200);
       assert.equal(new URL(followed.url).pathname, '/community');
       assert.equal(new URL(followed.url).search, q);
-      assert.match(await followed.text(), /src="\/photos\/amu-scene-lounge-night-1120\.webp"/);
+      // Le shell ne porte plus de scène. Ce que cette ligne prouvait vraiment,
+      // c'est que la base de photos est substituée avant d'être servie : on le
+      // vérifie désormais par l'absence du marqueur brut.
+      assert.doesNotMatch(await followed.text(), /__COMMUNITY_PHOTO_BASE__/);
 
       // The canonical path itself is not redirected.
       const canonical = await manual(ctx.base, '/community');
@@ -75,7 +78,8 @@ test('GET /staging/community/ redirects with 308, no double slash, query kept (s
         assert.equal(followed.status, 200, env);
         assert.equal(new URL(followed.url).pathname, env + '/community', env);
         assert.equal(new URL(followed.url).search, q, env);
-        assert.match(await followed.text(), new RegExp('src="' + env.replace(/\//g, '\\/') + '\\/photos\\/amu-scene-lounge-night-1120\\.webp"'));
+        // Même raison qu'au-dessus, base « /staging » comprise.
+        assert.doesNotMatch(await followed.text(), /__COMMUNITY_PHOTO_BASE__/);
       } finally {
         await ctx.close();
       }
