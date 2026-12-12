@@ -6,6 +6,13 @@ const BASE = location.pathname.replace(/\/community\/?$/, ""),
 let session = { viewer: { kind: "public" } },
   rooms = [],
   cursor = null,
+  // Une requête de fil à la fois. Deux clics rapides sur « Load more »
+  // partageaient le même curseur — il n'est réaffecté qu'APRÈS l'await — et
+  // ajoutaient donc deux fois la même page.
+  feedLoading = false,
+  // Les post_id déjà rendus. Dernière barrière : même si tout le reste
+  // échoue, un post déjà à l'écran n'y entre pas une deuxième fois.
+  seenPosts = new Set(),
   heroSync = () => {};
 const esc = (s) =>
   String(s ?? "").replace(
@@ -278,7 +285,7 @@ function verificationNote(a) {
 }
 function card(p) {
   return (
-    '<article class="card">' +
+    '<article class="card" data-post="' + esc(p.post_id) + '">' +
     (p.disclosure_label
       ? '<p class="disclosure">' + esc(p.disclosure_label) + "</p>"
       : "") +
@@ -374,13 +381,76 @@ async function feed() {
   cursor = null;
   await loadFeed(false);
 }
+/** Montrer ou cacher « Load more ». Passe aussi par `disabled`, pour que le
+ *  bouton ne soit pas actionnable au clavier quand il n'y a plus de page. */
+function showMore(on) {
+  const b = document.querySelector("#more");
+  if (!b) return;
+  b.hidden = !on;
+  b.disabled = !on;
+}
+
+/**
+ * Le fil, et les quatre garde-fous qui lui manquaient.
+ *
+ * MESURÉ EN PRODUCTION le 2026-12-12 : un seul post, `next_cursor: null`, et
+ * « Load more » pourtant cliquable. Quatre défauts empilés, dont chacun, seul,
+ * aurait suffi à produire le doublon :
+ *
+ *   1. `.quiet{display:inline-flex}` battait la règle `[hidden]` de l'agent
+ *      utilisateur : le bouton portait `hidden=true` et restait visible.
+ *      (Corrigé dans style.css, où le problème était déjà connu mais n'avait
+ *      été traité que sous `.header-actions`.)
+ *   2. le clic appelait loadFeed(true) sans vérifier qu'un curseur existe ;
+ *   3. le curseur n'était ajouté que `if (append && cursor)`, donc avec un
+ *      curseur nul la requête repartait SANS curseur — la page 1, redemandée ;
+ *   4. le résultat était inséré en `beforeend` sans dédoublonnage.
+ *
+ * Mesure à l'appui : le 2ᵉ appel réseau était identique au 1ᵉʳ,
+ * `GET /feed?sort=new&limit=15`, sans paramètre `cursor`.
+ */
 async function loadFeed(append) {
+  // (a) une seule requête à la fois
+  if (feedLoading) return;
+  // (b) un ajout sans curseur n'est pas un ajout : ce serait la page 1
+  //     redemandée puis collée à la suite. C'était exactement le bug.
+  if (append && !cursor) {
+    showMore(false);
+    return;
+  }
+  feedLoading = true;
+  const btn = document.querySelector("#more");
+  if (btn) btn.disabled = true;
+  try {
+    await loadFeedInner(append);
+  } finally {
+    feedLoading = false;
+    // showMore() a déjà remis `disabled` à la bonne valeur si la requête a
+    // abouti ; en cas d'échec on rend le bouton au visiteur pour qu'il puisse
+    // réessayer plutôt que de rester devant un bouton mort.
+    if (btn && !btn.hidden) btn.disabled = false;
+  }
+}
+
+async function loadFeedInner(append) {
   const p = params(),
     q = new URLSearchParams({ sort: p.get("sort") || "new", limit: "15" });
   if (p.get("room")) q.set("room", p.get("room"));
-  if (append && cursor) q.set("cursor", cursor);
+  // (c) le curseur est obligatoire pour un ajout — garanti par le garde (b).
+  if (append) q.set("cursor", cursor);
   const data = await api("/feed?" + q);
   const slot = data.sponsored_slot;
+  // Même raison que pour #posts plus bas : un chargement qui n'ajoute pas
+  // remplace. Sans ce vidage, deux chargements de la même vue empileraient
+  // deux encarts sponsorisés — le défaut que l'on vient de corriger, un cran
+  // plus haut dans la page.
+  if (!append) {
+    const sponsored = document.querySelector("#sponsored");
+    if (sponsored) sponsored.innerHTML = "";
+    document
+      .querySelectorAll('.sponsored-block[data-slot="room_header"]')
+      .forEach((n) => n.remove());
+  }
   if (!append && slot) {
     const host =
       slot.slot_type === "room_header"
@@ -409,18 +479,28 @@ async function loadFeed(append) {
   }
   const roomSlug = p.get("room") || "";
   const roomName = (rooms.find((r) => r.slug === roomSlug) || {}).name;
-  const cards = data.posts.map(card).join("");
+  const host = document.querySelector("#posts");
+
+  // Un chargement qui n'ajoute pas REMPLACE. L'ancienne version insérait en
+  // `afterbegin` sans vider : un deuxième chargement de la même vue empilait
+  // les cartes au lieu de les refaire. C'est aussi ce qui remet la pagination
+  // à zéro sur un changement de salon ou de tri, qui passent tous deux par là.
+  if (!append) {
+    host.innerHTML = "";
+    seenPosts.clear();
+  }
+
+  // (d) le dédoublonnage par post_id, dernière barrière.
+  const fresh = data.posts.filter((post) => !seenPosts.has(post.post_id));
+  for (const post of fresh) seenPosts.add(post.post_id);
+  const cards = fresh.map(card).join("");
   if (cards) {
-    document
-      .querySelector("#posts")
-      .insertAdjacentHTML(append ? "beforeend" : "afterbegin", cards);
+    host.insertAdjacentHTML("beforeend", cards);
   } else if (!append) {
     // Naming the room matters: the same sentence under every room reads like
     // a broken page rather than an empty one.
-    document
-      .querySelector("#posts")
-      .insertAdjacentHTML(
-        "afterbegin",
+    host.insertAdjacentHTML(
+        "beforeend",
         roomName
           ? empty(
               roomName + " is ready.",
@@ -432,10 +512,12 @@ async function loadFeed(append) {
             ),
       );
   }
-  // An appended page that brings nothing back means there is nothing more:
-  // trusting next_cursor alone left the button offering an empty page.
-  cursor = cards ? data.next_cursor : null;
-  document.querySelector("#more").hidden = !cursor;
+  // Une page qui ne rapporte RIEN DE NOUVEAU veut dire qu'il n'y a plus rien :
+  // se fier au seul next_cursor laissait le bouton proposer une page vide.
+  // On teste `fresh`, pas `data.posts` : une page entièrement composée de
+  // posts déjà vus est, pour le lecteur, une page vide.
+  cursor = fresh.length ? data.next_cursor : null;
+  showMore(!!cursor);
 }
 async function postView() {
   const data = await api("/posts/" + encodeURIComponent(params().get("post"))),
