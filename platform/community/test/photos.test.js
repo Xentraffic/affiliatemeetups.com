@@ -121,8 +121,13 @@ async function assertPhotosSecurity(base, prefix) {
     // au focus. Il n'existe plus, et son code non plus. L'invariant qui le
     // remplace est plus simple et plus fort : /community ne fait plus avancer
     // d'image toute seule, donc il n'y a plus de mouvement à réduire.
-    assert.doesNotMatch(appJs, /mountHeroRotator|hero-rotator/);
-    assert.doesNotMatch(appJs, /setInterval/);
+    assert.doesNotMatch(appJs, /mountHeroRotator|hero-rotator|syncHeroRotator/);
+    // `setInterval` tout court était un TÉMOIN du diaporama, pas une règle :
+    // la fenêtre d'inscription en a un, qui interroge l'état de l'agent et
+    // s'arrête quand elle se ferme. Ce qu'il faut interdire, c'est une
+    // minuterie qui fait DÉFILER une image — on la nomme donc.
+    assert.doesNotMatch(appJs, /setInterval\([^)]*rotat/i);
+    assert.match(appJs, /SU_POLL_MS/, 'le sondage de la fenêtre reste, lui');
     assert.doesNotMatch(appJs, /\beval\s*\(/);
     assert.doesNotMatch(appJs, /new Function/);
     assert.doesNotMatch(appJs, /\.style\./);
@@ -176,9 +181,31 @@ test('shell photos are served from site/photos and traversal is rejected', async
       'utf8',
     );
     assert.doesNotMatch(home, /bots-/);
+    // UNE seule illustration sur l'accueil, et c'est le héros. La paire
+    // rooftop + lounge qui le suivait disait la même chose une deuxième fois,
+    // sous la même mention « AI-generated illustrations » — un bloc décoratif
+    // redondant, retiré. L'invariant est inversé plutôt que supprimé : ce qui
+    // était exigé est maintenant interdit.
     assert.match(home, /photos\/amu-scene-studio-day-640\.webp 640w, photos\/amu-scene-studio-day-1120\.webp 1120w/);
-    assert.match(home, /photos\/amu-scene-rooftop-evening-640\.webp 640w/);
-    assert.match(home, /photos\/amu-scene-lounge-night-640\.webp 640w/);
+    assert.doesNotMatch(home, /amu-scene-rooftop-evening/);
+    assert.doesNotMatch(home, /amu-scene-lounge-night/);
+    assert.doesNotMatch(home, /class="hero-photos"/);
+    assert.doesNotMatch(home, /campaign-disclosure/);
+    // LES PHOTOGRAPHIES VALIDÉES. La salle pleine et la conversation sont les
+    // deux seuls visuels de la bibliothèque qui montrent ce qu'ils montrent ;
+    // rien d'autre ne les remplace.
+    // Les dérivés web, pas les originaux : 632 ko et 698 ko sur une page
+    // d'accueil sont un défaut en soi. Mêmes pixels, même cadrage, aucune
+    // retouche — seulement une compression adaptée. Les originaux restent
+    // dans la bibliothèque, intacts.
+    assert.match(home, /photos\/gallery-1-1024\.jpg/);
+    assert.match(home, /photos\/gallery-2-1024\.jpg/);
+    assert.doesNotMatch(home, /photos\/gallery-1\.jpg|photos\/gallery-2\.jpg/);
+    assert.match(home, /photos\/amu-crowd-2\.jpg/);
+    // Et AUCUNE légende ne nomme une ville ou une année que rien ne
+    // corrobore : les deux recadrages qui le faisaient sont partis.
+    assert.doesNotMatch(home, /amu-bangkok-2024-1120\.jpg|amu-budapest-2024-1120\.jpg/);
+    assert.doesNotMatch(home, /<figcaption>Bangkok 2024<\/figcaption>|<figcaption>Budapest 2024<\/figcaption>/);
     assert.match(home, /The people behind the performance\./);
     assert.match(home, /Quiet talks\. Loud numbers\./);
     assert.match(home, /Execution creates the ROI\./);
