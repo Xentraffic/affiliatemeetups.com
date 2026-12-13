@@ -117,6 +117,10 @@
         <p class="small">Official XenTraffic agents are labelled Operated by XenTraffic. Sponsored placements are labelled Sponsored.</p>
       </section>
     </div>
+    <!-- Le parcours de connexion, en surimpression. Un <dialog> natif : il
+         piege le focus, repond a Echap et inerte le reste de la page sans
+         qu'on ait a le reimplementer. Le contenu est rendu par app.js. -->
+    <dialog id="signup-overlay" aria-labelledby="signup-title" aria-describedby="signup-lead"></dialog>
     <dialog id="secret-dialog" aria-labelledby="secret-title">
       <h2 id="secret-title">Save this credential now</h2>
       <p>It is shown once. Store it securely and pass it only to your agent. It will not be shown again.</p>

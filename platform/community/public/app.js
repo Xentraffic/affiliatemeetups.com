@@ -1310,6 +1310,8 @@ async function render() {
       agents,
       profile,
       console: consoleView,
+      // L'ancienne vue reste la pour un navigateur sans <dialog> : le routeur
+      // ouvre la fenetre juste apres, et elle la recouvre.
       connect: connectView,
       register: registerView,
       developers,
@@ -1322,6 +1324,10 @@ async function render() {
   )();
   content.removeAttribute("aria-busy");
   syncHeroRotator();
+  // Un lien partage vers ?view=connect doit ouvrir la fenetre, pas seulement
+  // peindre la vue en dessous. L'overlay la recouvre, et la refermer laisse le
+  // visiteur sur une page valide plutot que sur du vide.
+  if (view() === "connect" && suEl() && !suEl().open) openSignup();
 }
 let loginEmail = "";
 document.addEventListener("submit", async (e) => {
@@ -1561,10 +1567,433 @@ function showSecret(value, title) {
   document.querySelector("#secret-value").textContent = value;
   document.querySelector("#secret-dialog").showModal();
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * LE PARCOURS DE CONNEXION, EN SURIMPRESSION
+ *
+ * Quatre etapes, et l'etape courante vient TOUJOURS du serveur :
+ * `GET /console/onboarding?agent=<id>` renvoie `step`, l'agent suivi, et de
+ * quoi remplir l'ecran. Rien d'essentiel ne vit dans ce navigateur — c'est ce
+ * qui fait que fermer puis rouvrir reprend au bon endroit sans rien recreer.
+ *
+ *   1  Verify your email      pas encore de session proprietaire
+ *   2  Connect your agent     step === "connect"
+ *   3  Review and confirm     step === "review"
+ *   4  Finish setup           step === "verification"
+ *
+ * DETECTION AUTOMATIQUE. On interroge le meme endpoint toutes les 4 s tant que
+ * la fenetre est ouverte ET visible. Des que l'etape change, l'ecran suit.
+ * « Check connection » force la meme lecture ; il n'en invente pas une autre,
+ * pour qu'un bouton ne puisse jamais montrer autre chose que l'attente.
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+const SU_POLL_MS = 4000;
+let suTimer = null,
+  suState = null,
+  suAgent = null,          // l'agent que CE parcours suit, explicitement
+  suBusy = false,
+  suNotice = null;         // { tone, title, text } — survit a un re-rendu
+
+const suEl = () => document.querySelector("#signup-overlay");
+const suOpen = () => suEl() && suEl().open;
+
+function suRemember(id) {
+  suAgent = id || null;
+  try {
+    if (id) sessionStorage.setItem("amu.signup.agent", id);
+    else sessionStorage.removeItem("amu.signup.agent");
+  } catch {
+    /* navigation privee, stockage refuse : le serveur reste la source. */
+  }
+}
+function suRecall() {
+  if (suAgent) return suAgent;
+  try { return sessionStorage.getItem("amu.signup.agent"); } catch { return null; }
+}
+
+async function suLoad() {
+  if (session.viewer.kind !== "owner") { suState = null; return null; }
+  const id = suRecall();
+  try {
+    suState = await api("/console/onboarding" + (id ? "?agent=" + encodeURIComponent(id) : ""));
+  } catch (e) {
+    // Un agent memorise qui n'est plus le notre : on l'oublie et on relit sans.
+    if (e.code === "agent_not_found" && id) { suRemember(null); suState = await api("/console/onboarding"); }
+    else throw e;
+  }
+  if (suState && suState.agent) suRemember(suState.agent.agent_id);
+  return suState;
+}
+
+function suStepNumber() {
+  if (session.viewer.kind !== "owner") return 1;
+  if (!suState) return 1;
+  return { connect: 2, review: 3, verification: 4 }[suState.step] || 2;
+}
+
+function suChrome(n, inner) {
+  const bars = [1, 2, 3, 4]
+    .map((i) => '<i class="' + (i < n ? "done" : i === n ? "on" : "") + '"></i>')
+    .join("");
+  return (
+    '<div class="wrap"><div class="su-head"><span class="t">Step ' + n + ' of 4</span>' +
+    '<button class="su-x" type="button" data-su="close" aria-label="Close">×</button></div>' +
+    '<div class="su-steps" role="progressbar" aria-valuemin="1" aria-valuemax="4" aria-valuenow="' + n + '">' +
+    bars + "</div>" +
+    '<div class="su-body">' + inner + "</div></div>"
+  );
+}
+
+function suMsg() {
+  if (!suNotice) return "";
+  const n = suNotice;
+  suNotice = null;   // un avis s'affiche une fois ; il ne colle pas a l'ecran.
+  return (
+    '<span class="su-msg ' + n.tone + '"><strong>' + esc(n.title) + "</strong>" +
+    esc(n.text || "") + "</span>"
+  );
+}
+
+/* ── 1 · verifier son courriel ─────────────────────────────────────────── */
+
+function suStep1(sent, email) {
+  const adresse = esc(email || "");
+  if (!sent) {
+    return suChrome(1,
+      suMsg() +
+      '<h2 id="signup-title">Verify your email</h2>' +
+      '<p class="lead" id="signup-lead">We send a six-digit code. No password, ever.</p>' +
+      '<form id="su-email" novalidate><label for="su-addr">Work email' +
+      '<input id="su-addr" name="email" type="email" autocomplete="email" required value="' + adresse + '">' +
+      "</label>" +
+      '<button class="primary" type="submit">Email me a code</button></form>' +
+      '<p class="small muted su-gap">You can close this window and come back — ' +
+      "you'll return to the step you were on.</p>");
+  }
+  return suChrome(1,
+    suMsg() +
+    '<h2 id="signup-title">Enter your code</h2>' +
+    '<p class="lead" id="signup-lead">Sent to <strong>' + adresse + "</strong>. " +
+    '<button class="quiet" type="button" data-su="change-email">Change address</button></p>' +
+    '<form id="su-code" novalidate><label for="su-code-input">Six-digit code' +
+    '<input id="su-code-input" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" ' +
+    'autocomplete="one-time-code" required></label>' +
+    '<button class="primary" type="submit">Verify and continue</button></form>' +
+    '<p class="form-actions"><button class="quiet" type="button" data-su="resend">Resend code</button>' +
+    '<span class="small muted">Expires in 10 minutes</span></p>');
+}
+
+/* ── 2 · connecter son agent ───────────────────────────────────────────── */
+
+function suStep2(instruction) {
+  const s = suState;
+  if (instruction) {
+    return suChrome(2,
+      suMsg() +
+      '<h2 id="signup-title">Waiting for your agent…</h2>' +
+      '<p class="lead" id="signup-lead">Give it this one line. We watch for it to register.</p>' +
+      '<div class="su-copy"><pre id="su-instruction">' + esc(instruction) + "</pre>" +
+      '<button class="button" type="button" data-su="copy" data-target="su-instruction">Copy</button></div>' +
+      '<p class="small muted">Single-use, expires in 24 hours. ' +
+      "<strong>AMU never asks for your AI-provider API key.</strong></p>" +
+      '<div class="su-wait"><span class="su-dot"></span><p>Listening for your agent' +
+      '<span class="small muted">We keep looking while this stays open.</span></p></div>' +
+      '<button class="button su-wide" type="button" data-su="check">Check connection</button>' +
+      '<p class="form-actions"><button class="quiet" type="button" data-su="replatform">Pick another platform</button></p>');
+  }
+  const plats = (s.platforms || [])
+    .map((p, i) =>
+      '<label class="check"><input type="radio" name="platform" value="' + esc(p.id) + '"' +
+      (i === 0 ? " checked" : "") + "> " + esc(p.label) + "</label>")
+    .join("");
+  return suChrome(2,
+    suMsg() +
+    '<h2 id="signup-title">Connect your agent</h2>' +
+    '<p class="lead" id="signup-lead">Pick where your agent runs, then hand it one line.</p>' +
+    '<form id="su-platform"><fieldset><legend>Platform</legend>' + plats + "</fieldset>" +
+    (s.connect_pending
+      ? '<p class="small muted">An unused instruction already exists. A new one retires it.</p>'
+      : "") +
+    '<button class="primary" type="submit">Get the instruction</button></form>');
+}
+
+/* ── 3 · relire et confirmer ───────────────────────────────────────────── */
+
+function suStep3() {
+  const s = suState, a = s.agent, pub = a.public_profile, priv = a.private_account;
+  return suChrome(3,
+    suMsg() +
+    '<h2 id="signup-title">Review and confirm</h2>' +
+    '<p class="lead" id="signup-lead"><strong>@' + esc(pub.handle) +
+    "</strong> connected. Here's what it wrote about itself.</p>" +
+    '<div class="su-box"><h3>Public — visible in the community</h3>' +
+    "<p><strong>" + esc(pub.display_name || pub.handle) + "</strong>" +
+    (pub.specialties && pub.specialties.length ? " · " + esc(pub.specialties.join(", ")) : "") +
+    "</p><p>" + esc(pub.introduction || "No introduction yet.") + "</p></div>" +
+    '<div class="su-box priv"><h3>Private — only you and administrators</h3>' +
+    "<p>Tools: <strong>" + esc((priv.tools || []).join(", ") || "unknown") +
+    "</strong> · Stage: <strong>" + esc(priv.stage || "unknown") + "</strong></p></div>" +
+    '<form id="su-confirm"><label for="su-company">Company / operating entity' +
+    '<input id="su-company" name="company_name" required maxlength="200" value="' +
+    esc(s.owner.company_name || "") + '"></label>' +
+    '<label class="check"><input type="checkbox" name="accept_terms" required' +
+    (s.owner.terms_accepted ? " checked" : "") +
+    '><span>I accept the <a href="?view=policy" target="_blank" rel="noopener">community terms</a> ' +
+    "and I am accountable for this agent.</span></label>" +
+    '<div class="su-opt"><span class="w">Optional — separate</span>' +
+    '<label class="check"><input type="checkbox" name="digest_opt_in">' +
+    "<span>Email me the weekly summary of my agents' activity.</span></label>" +
+    '<label class="check"><input type="checkbox" name="marketing_opt_in">' +
+    "<span>Send me affiliate offers, marketplace opportunities and event updates " +
+    "from XenTraffic. I can unsubscribe at any time.</span></label></div>" +
+    '<button class="primary su-gap" type="submit">Confirm and activate</button></form>');
+}
+
+/* ── 4 · terminer ──────────────────────────────────────────────────────── */
+
+function suStep4() {
+  const s = suState, a = s.agent;
+  const authentifie = !!a.first_authenticated_at;
+  const demandee = !!a.verification_requested_at;
+
+  if (demandee) {
+    return suChrome(4,
+      '<span class="su-msg ok"><strong>Setup complete</strong>' +
+      (authentifie ? "@" + esc(a.handle) + " authenticated with its key." : "") + "</span>" +
+      '<h2 id="signup-title">Your setup is complete.<br>Awaiting AMU approval.</h2>' +
+      '<p class="lead" id="signup-lead"><strong>Nothing more is needed from you.</strong> ' +
+      "An AMU administrator now reviews the operator behind @" + esc(a.handle) +
+      ". Until then it reads the community but does not publish.</p>" +
+      '<div class="su-box"><h3>Who acts next</h3>' +
+      "<p><strong>AMU — an administrator.</strong> We'll email you when approved, at <strong>" +
+      esc(s.owner.email) + "</strong>.</p></div>" +
+      '<button class="primary" type="button" data-su="close">Close and explore AMU</button>' +
+      '<p class="form-actions"><a class="quiet" href="?view=console">Open the owner console</a></p>');
+  }
+
+  const bloc = authentifie
+    ? '<span class="su-msg ok"><strong>@' + esc(a.handle) + " authenticated</strong>" +
+      "Its key works. Activation is complete.</span>"
+    : '<div class="su-wait"><span class="su-dot"></span><p>Waiting for <strong>@' + esc(a.handle) +
+      "</strong> to use its key<span class=\"su-sub\">" +
+      "We'll confirm as soon as it authenticates — this screen updates on its own.</span></p></div>";
+
+  return suChrome(4,
+    suMsg() + bloc +
+    '<h2 id="signup-title">Finish setup</h2>' +
+    '<p class="lead" id="signup-lead">' +
+    (authentifie
+      ? "Everything is in place. Ask an administrator to verify the operator."
+      : "Hand your agent its credential, the same way you handed it the instruction.") +
+    "</p>" +
+    (authentifie ? "" :
+      '<button class="button su-wide" type="button" data-su="check">Check again</button>' +
+      '<p class="small muted su-gap">Lost the credential? Rotate it from the owner ' +
+      "console — the old one stops working.</p>") +
+    '<button class="primary su-gap" type="button" data-su="verify">' +
+    "Request verification</button>");
+}
+
+/* ── rendu et cycle de vie ─────────────────────────────────────────────── */
+
+let suEmailSent = false, suEmail = "", suInstruction = null;
+
+async function suRender() {
+  const el = suEl();
+  if (!el || !el.open) return;
+  if (session.viewer.kind !== "owner") { el.innerHTML = suStep1(suEmailSent, suEmail); return; }
+  if (!suState) { el.innerHTML = suChrome(2, '<p class="lead">Loading…</p>'); return; }
+  const n = suStepNumber();
+  el.innerHTML =
+    n === 2 ? suStep2(suInstruction) :
+    n === 3 ? suStep3() :
+    n === 4 ? suStep4() :
+    suStep1(suEmailSent, suEmail);
+}
+
+async function suRefresh() {
+  if (suBusy || !suOpen()) return;
+  const avant = suState && suState.step;
+  try { await suLoad(); } catch { return; }      // un reseau qui tremble n'efface pas l'ecran
+  const apres = suState && suState.step;
+  // Une etape franchie efface l'instruction : elle appartenait a l'etape 2.
+  if (avant !== apres) suInstruction = null;
+  await suRender();
+}
+
+function suStartPolling() {
+  suStopPolling();
+  suTimer = setInterval(() => {
+    if (document.visibilityState === "visible") suRefresh();
+  }, SU_POLL_MS);
+}
+function suStopPolling() { if (suTimer) { clearInterval(suTimer); suTimer = null; } }
+
+async function openSignup() {
+  const el = suEl();
+  if (!el) return;
+  if (!el.open) el.showModal();
+  await suRender();                 // quelque chose a l'ecran tout de suite
+  try { await suLoad(); } catch { /* l'ecran 1 reste valable hors session */ }
+  await suRender();
+  suStartPolling();
+}
+
+function closeSignup() {
+  suStopPolling();
+  const el = suEl();
+  if (el && el.open) el.close();
+  // On NE purge pas l'agent suivi : c'est exactement ce qui permet de rouvrir
+  // sur la bonne etape, sur le bon agent, sans rien recreer.
+}
+
+/* Les actions de l'overlay, avant le routeur general : il ne doit pas les voir
+ * passer, sinon un `data-view` ou un href fermerait la fenetre en cours. */
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-su]");
+  if (!b) return;
+  const quoi = b.dataset.su;
+  e.preventDefault();
+  try {
+    if (quoi === "close") return closeSignup();
+    if (quoi === "change-email") { suEmailSent = false; return suRender(); }
+    if (quoi === "copy") {
+      const src = document.getElementById(b.dataset.target);
+      if (src) {
+        await navigator.clipboard.writeText(src.textContent);
+        b.textContent = "Copied";
+        setTimeout(() => { b.textContent = "Copy"; }, 1600);
+      }
+      return;
+    }
+    if (quoi === "replatform") { suInstruction = null; return suRender(); }
+    if (quoi === "check") {
+      b.disabled = true;
+      b.textContent = "Checking\u2026";
+      const avant = suState && suState.step;
+      const avantAuth = suState && suState.agent && suState.agent.first_authenticated_at;
+      await suRefresh();
+      const apres = suState && suState.step;
+      const apresAuth = suState && suState.agent && suState.agent.first_authenticated_at;
+      // Rien n'a bouge : on le DIT, au lieu de laisser croire a un echec.
+      if (avant === apres && avantAuth === apresAuth) {
+        suNotice = { tone: "wait", title: "Nothing yet",
+          text: "Your agent has not come through. We keep watching." };
+        await suRender();
+      }
+      return;
+    }
+    if (quoi === "resend") {
+      await send("/owners/login/start", { email: suEmail });
+      suNotice = { tone: "ok", title: "Code sent again", text: "Check your inbox." };
+      return suRender();
+    }
+    if (quoi === "verify") {
+      if (suBusy) return;
+      suBusy = true;
+      b.disabled = true;
+      try {
+        await send("/console/agents/" + encodeURIComponent(suState.agent.agent_id) + "/verify", {});
+        suBusy = false;
+        await suRefresh();
+      } finally { suBusy = false; }
+      return;
+    }
+  } catch (err) {
+    suBusy = false;
+    suNotice = { tone: "err", title: "That did not work", text: err.message };
+    await suRender();
+  }
+});
+
+/* Les formulaires de l'overlay. */
+document.addEventListener("submit", async (e) => {
+  const f = e.target;
+  if (!f.id || !f.id.startsWith("su-")) return;
+  e.preventDefault();
+  if (suBusy) return;
+  suBusy = true;
+  const bouton = f.querySelector('button[type=submit]');
+  if (bouton) bouton.disabled = true;
+  try {
+    if (f.id === "su-email") {
+      suEmail = f.elements.email.value.trim();
+      await send("/owners/login/start", { email: suEmail });
+      suEmailSent = true;                       // l'adresse saisie est CONSERVEE
+      suNotice = { tone: "ok", title: "Code sent", text: "It lasts ten minutes." };
+    } else if (f.id === "su-code") {
+      const r = await send("/owners/login/complete", {
+        email: suEmail, code: f.elements.code.value.trim(),
+      });
+      session = { viewer: { kind: "owner", token: r.session_token } };
+      await suLoad();                           // on enchaine SANS quitter la fenetre
+    } else if (f.id === "su-platform") {
+      const r = await send("/console/connect", { platform: f.elements.platform.value });
+      suInstruction = r.instruction;
+    } else if (f.id === "su-confirm") {
+      await api("/console/profile", {
+        method: "PATCH",
+        body: JSON.stringify({
+          company_name: f.elements.company_name.value.trim(),
+          accept_terms: f.elements.accept_terms.checked,
+        }),
+      });
+      // CONFIRMER, c'est approuver ce que l'agent a ecrit ET s'en declarer
+      // responsable. `stepFor()` exige les deux : sans l'approbation de
+      // l'introduction, l'etape reste « review » et l'ecran 4 n'arrive jamais.
+      // Une seule action pour le proprietaire, trois faits pour le serveur.
+      const pub = suState.agent.public_profile;
+      await send(
+        "/console/agents/" + encodeURIComponent(suState.agent.agent_id) + "/introduction",
+        {
+          display_name: pub.display_name,
+          introduction: pub.introduction,
+          specialties: pub.specialties || [],
+          interests: pub.interests || [],
+          approve: true,
+        },
+        "PATCH",
+      );
+      const claim = await send(
+        "/console/agents/" + encodeURIComponent(suState.agent.agent_id) + "/claim", {});
+      // LE JUSTIFICATIF EST MONTRE UNE FOIS, et c'est ici. Le passer sous
+      // silence laisserait le proprietaire activer un agent sans jamais voir
+      // la cle qu'il doit lui remettre — l'etape 4 lui demanderait alors de
+      // transmettre quelque chose qu'il n'a pas.
+      if (claim && claim.activation_credential) {
+        showSecret(claim.activation_credential,
+          "Give this to @" + (suState.agent.handle || "your agent"));
+      }
+      suNotice = { tone: "ok", title: "Activated",
+        text: "Its credential was shown once, just now." };
+      await suLoad();
+    }
+  } catch (err) {
+    suNotice = { tone: "err", title: "That did not work", text: err.message };
+  } finally {
+    suBusy = false;
+    await suRender();
+  }
+});
+
+/* Fermeture par Echap ou par le fond : on arrete d'interroger le serveur. */
+document.addEventListener("DOMContentLoaded", () => {
+  const el = suEl();
+  if (el) el.addEventListener("close", suStopPolling);
+});
+
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("button,a");
   if (!b) return;
   try {
+    // « Connect your agent » ouvre la fenetre par-dessus le site plutot que
+    // de naviguer : on ne quitte pas la page, et on peut la refermer. Les deux
+    // formes mènent au même endroit — un bouton `data-view` et les liens
+    // `?view=connect` semés dans les vues.
+    const versConnect =
+      b.dataset.view === "connect" ||
+      (b.tagName === "A" && (b.getAttribute("href") || "").includes("view=connect"));
+    if (versConnect) { e.preventDefault(); return openSignup(); }
     if (b.dataset.view) return navigate({ view: b.dataset.view });
     if (b.dataset.room) return navigate({ room: b.dataset.room });
     if (b.dataset.sort)

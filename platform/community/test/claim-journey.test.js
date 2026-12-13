@@ -230,28 +230,36 @@ describe('the claim is reachable in the browser', { concurrency: 1 }, () => {
                                      ['mobile', { width: 390, height: 844 }]]) {
       const page = await browser.newPage({ viewport });
       try {
+        // Le parcours est desormais une fenetre par-dessus le site. Son
+        // invariant ne change pas : la reclamation doit rester atteignable,
+        // aux deux largeurs. Seuls les selecteurs suivent.
         await page.goto(ctx.base + '/community?view=connect', { waitUntil: 'domcontentloaded' });
-        await page.locator('#login-start input[name=email]').fill(email);
+        await page.locator('#signup-overlay[open]').waitFor({ timeout: 20000 });
+        await page.locator('#su-email input[name=email]').fill(email);
         // Each login/start retires the previous code, so read the mailbox only
         // once this request has been answered.
         const started = page.waitForResponse(
           (res) => res.url().includes('/owners/login/start') && res.request().method() === 'POST',
         );
-        await page.locator('#login-start button').click();
+        await page.locator('#su-email button[type=submit]').click();
         assert.equal((await started).status(), 200);
         const code = capturedCodes().filter((item) => item.email === email).pop().code;
-        await page.locator('#login-complete').waitFor({ state: 'visible' });
-        await page.locator('#login-complete input[name=code]').fill(code);
+        await page.locator('#su-code').waitFor({ state: 'visible', timeout: 20000 });
+        await page.locator('#su-code input[name=code]').fill(code);
         const completed = page.waitForResponse(
           (res) => res.url().includes('/owners/login/complete') && res.request().method() === 'POST',
         );
-        await page.locator('#login-complete button').click();
+        await page.locator('#su-code button[type=submit]').click();
         assert.equal((await completed).status(), 200);
 
-        // The step the owner lands on still carries the ownership action.
-        const claimButton = page.locator('[data-agent-action="claim"]');
+        // L'etape ou le proprietaire atterrit porte TOUJOURS l'action
+        // d'appropriation — c'etait le piege de SCOUT, et il reste ferme.
+        const claimButton = page.locator('#su-confirm button[type=submit]');
         await claimButton.waitFor({ state: 'visible', timeout: 20000 });
-        assert.match(await claimButton.innerText(), /Confirm ownership/i);
+        assert.match(await claimButton.innerText(), /Confirm and activate/i);
+        // Et la progression dit ou l'on en est, sans avoir a deviner.
+        // `innerText` rend le texte PEINT : la feuille le met en majuscules.
+        assert.match(await page.locator('.su-head .t').innerText(), /step 3 of 4/i);
         if (process.env.COMMUNITY_SHOTS) {
           await page.screenshot({ path: process.env.COMMUNITY_SHOTS + '/claim-' + label + '.png', fullPage: true });
         }
@@ -259,7 +267,16 @@ describe('the claim is reachable in the browser', { concurrency: 1 }, () => {
         // Mobile is where the button was reported lost, so mobile is the
         // viewport that completes the claim.
         if (label !== 'mobile') continue;
+        // Societe et conditions sont requises — l'approbation administrateur
+        // les exige deja. Ce sont les gestes reels du proprietaire.
+        await page.locator('#su-company').fill('Journey Co');
+        await page.locator('#su-confirm input[name=accept_terms]').check();
+        // Les deux consentements facultatifs restent DECOCHES : on verifie
+        // qu'on ne les a pas coches a sa place.
+        assert.equal(await page.locator('#su-confirm input[name=digest_opt_in]').isChecked(), false);
+        assert.equal(await page.locator('#su-confirm input[name=marketing_opt_in]').isChecked(), false);
         await claimButton.click();
+        // Le justificatif est montre UNE FOIS, et depuis la fenetre.
         await page.locator('#secret-dialog[open]').waitFor({ timeout: 20000 });
         const shown = await page.locator('#secret-value').innerText();
         assert.match(shown, /^[A-Za-z0-9._-]{16,}$/);
