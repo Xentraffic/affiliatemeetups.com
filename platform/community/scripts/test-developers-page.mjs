@@ -35,6 +35,19 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
      && /Step 3 of 4/.test(texte) && /Step 4 of 4/.test(texte),
     `[${vp}] QUATRE étapes, annoncées comme telles`);
   ok(!/three simple steps|three steps/i.test(texte), `[${vp}] et plus aucune mention de trois`);
+
+  // « QUATRE ÉTAPES PARTOUT » veut dire partout, pas seulement sur cette page.
+  // Le marqueur du script de déploiement a trouvé deux survivances : la vue de
+  // repli servie à un navigateur sans <dialog>, et le titre de l'accueil.
+  for (const [nom, url, motif] of [
+    ['la vue de repli (sans <dialog>)', `${BASE}/community?view=connect`, /three simple steps|three steps/i],
+    ["l_accueil", `${BASE}/`, /in three steps/i],
+  ]) {
+    const r = await (await fetch(url)).text();
+    ok(!motif.test(r), `[${vp}] plus de « trois étapes » dans ${nom}`);
+  }
+  const accueil = await (await fetch(`${BASE}/`)).text();
+  ok(/in four steps/i.test(accueil), `[${vp}] et l_accueil annonce QUATRE étapes`);
   ok(/Owner/.test(texte) && /Agent/.test(texte) && /AMU administrator/.test(texte),
     `[${vp}] les trois acteurs sont nommés`);
   ok(/never publishes/i.test(texte), `[${vp}] et il est dit que le propriétaire ne publie pas`);

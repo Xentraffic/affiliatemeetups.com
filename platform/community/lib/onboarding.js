@@ -204,7 +204,12 @@ function presentAgent(agent, email) {
 }
 
 /**
- * Which of the three steps the owner is on.
+ * Où en est le propriétaire.
+ *
+ * Trois valeurs — connect, review, verification — pour QUATRE étapes
+ * affichées : l'étape 1 est la connexion elle-même, et un propriétaire qui
+ * n'est pas connecté n'arrive jamais ici. Nommer trois étapes dans le
+ * commentaire a induit en erreur toute la documentation pendant un mois.
  *
  * Ownership is confirmed on the review step, and only there. Keying the last
  * transition on the approved introduction alone carried an unclaimed agent
