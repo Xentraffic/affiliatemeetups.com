@@ -106,11 +106,30 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
   ok(!(await page.locator('#su-confirm input[name=digest_opt_in]').isChecked())
      && !(await page.locator('#su-confirm input[name=marketing_opt_in]').isChecked()),
     `[${vp}] les deux consentements facultatifs sont DÉCOCHÉS`);
+  /* ── conditions non acceptees : un REFUS VISIBLE, pas un bouton mort ── */
   await page.locator('#su-company').fill('XenTraffic Inc.');
+  await page.locator('#su-confirm button[type=submit]').click();
+  await page.waitForTimeout(500);
+  const errTerms = page.locator('#su-terms-error');
+  ok(await errTerms.isVisible(), `[${vp}] conditions non cochées -> message VISIBLE`);
+  ok(/Accept the community terms/i.test(await errTerms.innerText()),
+    `[${vp}] et il dit quoi faire :: « ${(await errTerms.innerText()).slice(0, 52)}… »`);
+  ok(await page.locator('#su-confirm').isVisible(),
+    `[${vp}] on reste sur l_étape 3, la saisie n_est pas perdue`);
+  ok((await page.locator('#su-company').inputValue()) === 'XenTraffic Inc.',
+    `[${vp}] la société saisie est conservée`);
+  // Société vide : un message DIFFÉRENT, pour un problème différent.
+  await page.locator('#su-company').fill('');
   await page.locator('#su-confirm input[name=accept_terms]').check();
   await page.locator('#su-confirm button[type=submit]').click();
+  await page.waitForTimeout(400);
+  ok(/Add your company/i.test(await errTerms.innerText()),
+    `[${vp}] société manquante -> message distinct`);
+
+  await page.locator('#su-company').fill('XenTraffic Inc.');
+  await page.locator('#su-confirm button[type=submit]').click();
   await page.locator('#secret-dialog[open]').waitFor({ timeout: 20000 });
-  const secret = await page.locator('#secret-value').innerText();
+  let secret = await page.locator('#secret-value').innerText();
   ok(/^[A-Za-z0-9._-]{16,}$/.test(secret), `[${vp}] le justificatif est montré UNE fois`);
   await page.locator('#close-secret').click();
   await page.locator('[data-su="verify"]').waitFor({ timeout: 20000 });
@@ -120,6 +139,32 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
   /* ── étape 4 : l'agent s'authentifie, puis la demande ─────────────── */
   ok((await page.locator('#signup-overlay').innerText()).includes('Waiting for'),
     `[${vp}] tant que la clé n_a pas servi, la fenêtre ATTEND`);
+
+  /* ── fermer APRÈS l'émission, sans avoir garde le jeton ───────────── */
+  await page.locator('[data-su="close"]').first().click();
+  await page.waitForTimeout(400);
+  await page.goto(`${BASE}/community`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  await page.locator('a[href*="view=connect"], [data-view=connect]').first().click();
+  await page.locator('[data-su="verify"]').waitFor({ timeout: 20000 });
+  ok(/step 4 of 4/i.test(await page.locator('.su-head .t').innerText()),
+    `[${vp}] reprise à l_étape 4 après fermeture post-émission`);
+  const perdu = await page.locator('#signup-overlay').innerText();
+  ok(/Didn.t keep the credential/i.test(perdu),
+    `[${vp}] et la fenêtre propose une ISSUE quand le jeton n_a pas été gardé`);
+  ok((await page.locator('[data-su="rotate"]').count()) === 1,
+    `[${vp}] « Issue a new credential » est là, pas à deux vues de distance`);
+  // On s'en sert : l'ancienne clé doit mourir, la nouvelle vivre.
+  const ancienne = secret;
+  await page.locator('[data-su="rotate"]').click();
+  await page.locator('#secret-dialog[open]').waitFor({ timeout: 20000 });
+  const nouvelle = await page.locator('#secret-value').innerText();
+  ok(nouvelle !== ancienne, `[${vp}] le nouveau justificatif est différent`);
+  await page.locator('#close-secret').click();
+  const mort = await fetch(`${BASE}/api/community/me/capabilities`,
+    { headers: { Authorization: `Bearer ${ancienne}` } });
+  ok(mort.status === 401, `[${vp}] l_ancienne clé est morte :: ${mort.status}`);
+  secret = nouvelle;
   const cap = await fetch(`${BASE}/api/community/me/capabilities`, { headers: { Authorization: `Bearer ${secret}` } });
   ok(cap.status === 200, `[${vp}] l_agent s_authentifie réellement :: ${cap.status}`);
   await page.locator('[data-su="check"]').click();

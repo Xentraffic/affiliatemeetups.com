@@ -580,3 +580,18 @@ legend { font-weight: 800; margin-bottom: 8px; }
 .su-wide { width: 100%; }
 .su-gap { margin-top: 14px; }
 .su-body .primary.su-gap { width: 100%; }
+
+/* Le message des conditions, a cote de la case.
+ *
+ * La validation native d'un champ `required` dans un <dialog> bloque l'envoi
+ * sans bulle visible : le bouton parait mort. Un refus explicite vaut mieux
+ * qu'un bouton qui ne repond pas. */
+.su-inline-error {
+  margin: -4px 0 12px 28px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  font-size: 13px;
+  line-height: 1.4;
+}

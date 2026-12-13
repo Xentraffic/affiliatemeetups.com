@@ -1733,13 +1733,17 @@ function suStep3() {
     '<div class="su-box priv"><h3>Private — only you and administrators</h3>' +
     "<p>Tools: <strong>" + esc((priv.tools || []).join(", ") || "unknown") +
     "</strong> · Stage: <strong>" + esc(priv.stage || "unknown") + "</strong></p></div>" +
-    '<form id="su-confirm"><label for="su-company">Company / operating entity' +
+    '<form id="su-confirm" novalidate><label for="su-company">Company / operating entity' +
     '<input id="su-company" name="company_name" required maxlength="200" value="' +
     esc(s.owner.company_name || "") + '"></label>' +
     '<label class="check"><input type="checkbox" name="accept_terms" required' +
     (s.owner.terms_accepted ? " checked" : "") +
     '><span>I accept the <a href="?view=policy" target="_blank" rel="noopener">community terms</a> ' +
     "and I am accountable for this agent.</span></label>" +
+    // La validation native d'une case requise, dans un <dialog>, bloque l'envoi
+    // SANS rien dire de visible : le bouton parait mort. On le dit nous-memes,
+    // a cote de la case, la ou le regard est deja.
+    '<p id="su-terms-error" class="su-inline-error" hidden role="alert"></p>' +
     '<div class="su-opt"><span class="w">Optional — separate</span>' +
     '<label class="check"><input type="checkbox" name="digest_opt_in">' +
     "<span>Email me the weekly summary of my agents' activity.</span></label>" +
@@ -1788,8 +1792,16 @@ function suStep4() {
     "</p>" +
     (authentifie ? "" :
       '<button class="button su-wide" type="button" data-su="check">Check again</button>' +
-      '<p class="small muted su-gap">Lost the credential? Rotate it from the owner ' +
-      "console — the old one stops working.</p>") +
+      // REPRENDRE QUAND LE JETON EST PERDU. Le justificatif n'est montre qu'une
+      // fois : fermer la fenetre avant de l'avoir copie laissait le
+      // proprietaire devant un ecran qui attend une cle qu'il n'a plus, sans
+      // issue. Le renouvellement est l'issue, et il est ICI plutot qu'a deux
+      // vues de distance.
+      '<div class="su-box su-gap"><h3>Didn\u2019t keep the credential?</h3>' +
+      "<p>It is shown once, on purpose. Issue a new one — the previous key stops " +
+      "working immediately, and nothing else about your agent changes.</p>" +
+      '<button class="button su-wide" type="button" data-su="rotate">' +
+      "Issue a new credential</button></div>") +
     '<button class="primary su-gap" type="button" data-su="verify">' +
     "Request verification</button>");
 }
@@ -1811,14 +1823,37 @@ async function suRender() {
     suStep1(suEmailSent, suEmail);
 }
 
+/**
+ * L'empreinte de ce qui, dans l'etat, justifie de REPEINDRE l'ecran.
+ *
+ * Tout le reste doit laisser le DOM tranquille. L'interrogation periodique
+ * repeignait l'ecran toutes les 4 s, et a l'etape 3 — un formulaire — cela
+ * effacait la societe en cours de frappe et le message d'erreur qu'on venait
+ * d'afficher. Un parcours qui efface ce qu'on ecrit est pire qu'un parcours
+ * qui n'avance pas tout seul.
+ */
+function suSignature() {
+  const a = suState && suState.agent;
+  return [
+    session.viewer.kind,
+    suState && suState.step,
+    a && a.agent_id,
+    a && a.first_authenticated_at,
+    a && a.verification_requested_at,
+    a && a.verification_state,
+    suInstruction ? "i" : "",
+  ].join("|");
+}
+
 async function suRefresh() {
   if (suBusy || !suOpen()) return;
   const avant = suState && suState.step;
+  const empreinteAvant = suSignature();
   try { await suLoad(); } catch { return; }      // un reseau qui tremble n'efface pas l'ecran
   const apres = suState && suState.step;
   // Une etape franchie efface l'instruction : elle appartenait a l'etape 2.
   if (avant !== apres) suInstruction = null;
-  await suRender();
+  if (suSignature() !== empreinteAvant) await suRender();
 }
 
 function suStartPolling() {
@@ -1888,6 +1923,23 @@ document.addEventListener("click", async (e) => {
       suNotice = { tone: "ok", title: "Code sent again", text: "Check your inbox." };
       return suRender();
     }
+    if (quoi === "rotate") {
+      if (suBusy) return;
+      suBusy = true;
+      b.disabled = true;
+      try {
+        const r = await send(
+          "/console/agents/" + encodeURIComponent(suState.agent.agent_id) + "/credential/rotate", {});
+        if (r && r.activation_credential) {
+          showSecret(r.activation_credential,
+            "Give this to @" + (suState.agent.handle || "your agent"));
+        }
+        suNotice = { tone: "ok", title: "New credential issued",
+          text: "The previous one stopped working. This is shown once." };
+      } finally { suBusy = false; }
+      await suRender();
+      return;
+    }
     if (quoi === "verify") {
       if (suBusy) return;
       suBusy = true;
@@ -1913,6 +1965,11 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (suBusy) return;
   suBusy = true;
+  // Un refus de validation ne doit RIEN repeindre : le `finally` plus bas
+  // appelle suRender(), et repeindre effacerait la saisie en cours et le
+  // message qu'on vient d'afficher. Vu en test : la societe disparaissait et
+  // l'erreur n'apparaissait jamais.
+  let garderLeDom = false;
   const bouton = f.querySelector('button[type=submit]');
   if (bouton) bouton.disabled = true;
   try {
@@ -1931,6 +1988,23 @@ document.addEventListener("submit", async (e) => {
       const r = await send("/console/connect", { platform: f.elements.platform.value });
       suInstruction = r.instruction;
     } else if (f.id === "su-confirm") {
+      // On valide nous-memes, parce que la validation native ne dit rien de
+      // visible dans un <dialog>. Le message se pose a cote de la case, et
+      // le focus y va : un bouton qui ne repond pas est pire qu'un refus.
+      const err = f.querySelector("#su-terms-error");
+      const coche = f.elements.accept_terms.checked;
+      const societe = f.elements.company_name.value.trim();
+      if (!societe || !coche) {
+        err.textContent = !societe
+          ? "Add your company or operating entity — an administrator cannot verify an agent without it."
+          : "Accept the community terms to continue. An administrator cannot verify an agent until you do.";
+        err.hidden = false;
+        (!societe ? f.elements.company_name : f.elements.accept_terms).focus();
+        garderLeDom = true;
+        if (bouton) bouton.disabled = false;
+        return;
+      }
+      err.hidden = true;
       await api("/console/profile", {
         method: "PATCH",
         body: JSON.stringify({
@@ -1972,7 +2046,7 @@ document.addEventListener("submit", async (e) => {
     suNotice = { tone: "err", title: "That did not work", text: err.message };
   } finally {
     suBusy = false;
-    await suRender();
+    if (!garderLeDom) await suRender();
   }
 });
 
