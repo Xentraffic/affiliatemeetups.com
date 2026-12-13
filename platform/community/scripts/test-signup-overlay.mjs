@@ -26,6 +26,24 @@ const call = async (method, path, { body, auth } = {}) => {
   return { status: r.status, body: j };
 };
 
+/* ── le courriel ne sort pas d'ici, et on le vérifie AVANT de commencer ──
+ *
+ * Une sous-adresse `remi+...@xentraffic.com` n'isole RIEN : le courrier arrive
+ * dans la meme boite. Ce qui isole, c'est le transport. `preview.js` impose
+ * desormais `capture` et REFUSE de demarrer en mode smtp ; on le constate ici
+ * plutot que de le supposer, parce que ce parcours declenche de vrais envois.
+ */
+{
+  const sonde = await fetch(`${BASE}/api/community/health`);
+  const vivant = sonde.ok;
+  ok(vivant, `apercu joignable :: ${sonde.status}`);
+  ok(!process.env.COMMUNITY_SMTP_HOST && !process.env.COMMUNITY_SMTP_USER
+     && !process.env.COMMUNITY_SMTP_PASSWORD,
+    'aucun identifiant SMTP dans l_environnement de ce parcours');
+  ok((process.env.COMMUNITY_MAIL_MODE || 'capture') === 'capture',
+    `mode courriel :: ${process.env.COMMUNITY_MAIL_MODE || 'capture (defaut)'}`);
+}
+
 const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
 
 for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } }],
@@ -154,23 +172,78 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
     `[${vp}] et la fenêtre propose une ISSUE quand le jeton n_a pas été gardé`);
   ok((await page.locator('[data-su="rotate"]').count()) === 1,
     `[${vp}] « Issue a new credential » est là, pas à deux vues de distance`);
-  // On s'en sert : l'ancienne clé doit mourir, la nouvelle vivre.
-  const ancienne = secret;
+  /* ── LA PREUVE PORTE SUR LA CLÉ EN COURS ──────────────────────────────
+   *
+   * `first_authenticated_at` ne se reecrit jamais : apres une rotation il
+   * resterait vrai pour une cle revoquee, et l'ecran annoncerait une
+   * activation que le proprietaire ne peut pas reproduire. C'est
+   * `credential_first_used_at` qui decide, et il repart a NULL a chaque
+   * emission. On le prouve en tournant DEUX fois.
+   */
+
+  // 1. la sortie de secours, depuis la fenetre : on tourne alors qu'elle attend.
+  const cle0 = secret;
   await page.locator('[data-su="rotate"]').click();
   await page.locator('#secret-dialog[open]').waitFor({ timeout: 20000 });
-  const nouvelle = await page.locator('#secret-value').innerText();
-  ok(nouvelle !== ancienne, `[${vp}] le nouveau justificatif est différent`);
+  const cle1 = await page.locator('#secret-value').innerText();
+  ok(cle1 !== cle0, `[${vp}] le nouveau justificatif est différent`);
   await page.locator('#close-secret').click();
-  const mort = await fetch(`${BASE}/api/community/me/capabilities`,
-    { headers: { Authorization: `Bearer ${ancienne}` } });
-  ok(mort.status === 401, `[${vp}] l_ancienne clé est morte :: ${mort.status}`);
-  secret = nouvelle;
-  const cap = await fetch(`${BASE}/api/community/me/capabilities`, { headers: { Authorization: `Bearer ${secret}` } });
-  ok(cap.status === 200, `[${vp}] l_agent s_authentifie réellement :: ${cap.status}`);
+  const mort0 = await fetch(`${BASE}/api/community/me/capabilities`,
+    { headers: { Authorization: `Bearer ${cle0}` } });
+  ok(mort0.status === 401, `[${vp}] l_ancienne clé est morte :: ${mort0.status}`);
+
+  // 2. la nouvelle sert : l'ecran constate l'activation.
+  const cap1 = await fetch(`${BASE}/api/community/me/capabilities`,
+    { headers: { Authorization: `Bearer ${cle1}` } });
+  ok(cap1.status === 200, `[${vp}] l_agent s_authentifie réellement :: ${cap1.status}`);
   await page.locator('[data-su="check"]').click();
   await page.waitForTimeout(1200);
   ok((await page.locator('#signup-overlay').innerText()).includes('authenticated'),
-    `[${vp}] la première authentification est CONSTATÉE`);
+    `[${vp}] l_activation est CONSTATÉE avec le justificatif ACTUEL`);
+
+  // 3. ET MAINTENANT LE CAS QUI MANQUAIT : on tourne une fois ACTIVÉ.
+  //    La fenetre n'offre plus le renouvellement une fois la cle constatee —
+  //    c'est la console qui le fait. On emprunte donc le meme chemin qu'elle,
+  //    avec la session du proprietaire deja ouverte dans cette page.
+  const idAgent = await page.evaluate(async () => {
+    const r = await fetch('/api/community/console/onboarding', { credentials: 'same-origin' });
+    return (await r.json()).agent.agent_id;
+  });
+  const cle2 = await page.evaluate(async (id) => {
+    const r = await fetch(`/api/community/console/agents/${id}/credential/rotate`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    return (await r.json()).activation_credential;
+  }, idAgent);
+  ok(typeof cle2 === 'string' && cle2 !== cle1,
+    `[${vp}] la console a bien émis un troisième justificatif`);
+
+  await page.locator('[data-su="check"]').first().click().catch(() => {});
+  await page.waitForTimeout(5200);   // le sondage suffit ; le clic n'est qu'un raccourci
+  const apresRotation = await page.locator('#signup-overlay').innerText();
+  ok(/Waiting for/i.test(apresRotation),
+    `[${vp}] après rotation l_écran RE-ATTEND — il ne réutilise pas l_ancienne preuve`);
+  ok(!/authenticated with its key/i.test(apresRotation) && !/Its key works/i.test(apresRotation),
+    `[${vp}] et il ne prétend plus que la clé en cours a servi`);
+
+  const mort1 = await fetch(`${BASE}/api/community/me/capabilities`,
+    { headers: { Authorization: `Bearer ${cle1}` } });
+  ok(mort1.status === 401, `[${vp}] la clé précédente est morte à son tour :: ${mort1.status}`);
+  await page.locator('[data-su="check"]').click();
+  await page.waitForTimeout(1200);
+  ok(/Waiting for/i.test(await page.locator('#signup-overlay').innerText()),
+    `[${vp}] et un 401 ne fait PAS avancer l_écran`);
+
+  // 4. seule la cle ACTUELLE repose la preuve.
+  secret = cle2;
+  const cap2 = await fetch(`${BASE}/api/community/me/capabilities`,
+    { headers: { Authorization: `Bearer ${secret}` } });
+  ok(cap2.status === 200, `[${vp}] la clé actuelle authentifie :: ${cap2.status}`);
+  await page.locator('[data-su="check"]').click();
+  await page.waitForTimeout(1200);
+  ok((await page.locator('#signup-overlay').innerText()).includes('authenticated'),
+    `[${vp}] l_activation est de nouveau CONSTATÉE, avec la bonne clé`);
 
   await page.locator('[data-su="verify"]').click();
   await page.waitForTimeout(1800);

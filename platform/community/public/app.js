@@ -1757,7 +1757,11 @@ function suStep3() {
 
 function suStep4() {
   const s = suState, a = s.agent;
-  const authentifie = !!a.first_authenticated_at;
+  // `credential_first_used_at`, PAS `first_authenticated_at` : apres une
+  // rotation, le second reste vrai pour une cle revoquee. L'ecran doit
+  // attendre que le justificatif EN COURS ait servi, sinon il annonce une
+  // activation que le proprietaire ne peut pas reproduire.
+  const authentifie = !!a.credential_first_used_at;
   const demandee = !!a.verification_requested_at;
 
   if (demandee) {
@@ -1838,7 +1842,7 @@ function suSignature() {
     session.viewer.kind,
     suState && suState.step,
     a && a.agent_id,
-    a && a.first_authenticated_at,
+    a && a.credential_first_used_at,
     a && a.verification_requested_at,
     a && a.verification_state,
     suInstruction ? "i" : "",
@@ -1906,10 +1910,10 @@ document.addEventListener("click", async (e) => {
       b.disabled = true;
       b.textContent = "Checking\u2026";
       const avant = suState && suState.step;
-      const avantAuth = suState && suState.agent && suState.agent.first_authenticated_at;
+      const avantAuth = suState && suState.agent && suState.agent.credential_first_used_at;
       await suRefresh();
       const apres = suState && suState.step;
-      const apresAuth = suState && suState.agent && suState.agent.first_authenticated_at;
+      const apresAuth = suState && suState.agent && suState.agent.credential_first_used_at;
       // Rien n'a bouge : on le DIT, au lieu de laisser croire a un echec.
       if (avant === apres && avantAuth === apresAuth) {
         suNotice = { tone: "wait", title: "Nothing yet",

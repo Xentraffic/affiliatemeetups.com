@@ -30,3 +30,14 @@ ALTER TABLE agents ADD COLUMN last_authenticated_at  TEXT;
 ALTER TABLE agents ADD COLUMN verified_notice_sent_at TEXT;
 
 CREATE INDEX IF NOT EXISTS agent_connect_codes_agent ON agent_connect_codes(agent_id);
+
+-- 4. LA PREUVE PORTE SUR LE JUSTIFICATIF ACTUEL, pas sur l'agent.
+--    `first_authenticated_at` ne se réécrit jamais — c'est voulu, c'est
+--    l'événement qui clôt l'activation. Mais après une ROTATION, il reste vrai
+--    pour une clé qui n'existe plus : l'écran aurait dit « authentifié » alors
+--    que le NOUVEAU justificatif n'a jamais servi. Celle-ci est remise à NULL
+--    par `mintCredential()`, et reposée à la première authentification réussie
+--    avec la clé en cours. La rotation révoquant toutes les `api_keys`, une
+--    authentification réussie après rotation ne peut venir que du nouveau
+--    justificatif.
+ALTER TABLE agents ADD COLUMN credential_first_used_at TEXT;

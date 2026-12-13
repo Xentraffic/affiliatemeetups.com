@@ -77,22 +77,72 @@ function resolveAgent(req, db) {
  * final du parcours ne pouvait pas distinguer « clé délivrée » de « clé qui
  * marche », et c'est précisément la différence qui l'intéresse.
  *
- * PARCIMONIE. On est sur le chemin de CHAQUE requête authentifiée. Donc :
+ * TROIS COLONNES, TROIS SENS DIFFÉRENTS. Elles ne sont pas redondantes :
  *
- *   first_authenticated_at   écrit UNE SEULE FOIS, jamais réécrit. C'est
- *                            l'événement qui clôt l'activation.
- *   last_authenticated_at    rafraîchi au plus une fois par minute et par
- *                            agent. Volontairement imprécis : une écriture par
- *                            requête serait un défaut, pas une fonctionnalité.
+ *   first_authenticated_at    écrit UNE SEULE FOIS, jamais réécrit. C'est
+ *                             l'événement historique qui a clos l'activation.
+ *   credential_first_used_at  la même chose, mais POUR LA CLÉ EN COURS :
+ *                             `mintCredential()` la remet à NULL à chaque
+ *                             rotation. Sans elle, l'écran dirait
+ *                             « authentifié » après une rotation alors que le
+ *                             NOUVEAU justificatif n'a jamais servi — la
+ *                             preuve porterait sur une clé qui n'existe plus.
+ *                             La rotation révoquant toutes les `api_keys`,
+ *                             une authentification réussie APRÈS elle ne peut
+ *                             venir que du nouveau justificatif.
+ *   last_authenticated_at     commodité d'exploitation, rafraîchie au plus une
+ *                             fois par minute et par agent. Volontairement
+ *                             imprécise : une écriture par requête serait un
+ *                             défaut, pas une fonctionnalité.
  *
  * Et surtout : une erreur d'écriture ne doit JAMAIS faire échouer une
  * authentification par ailleurs valide. Un disque plein ne déconnecte pas la
- * communauté.
+ * communauté. Mais elle ne doit pas être MUETTE non plus — voir `crier()`.
  */
 const AUTH_TOUCH_MS = 60000;
+const AUTH_LOG_MS = 60000;
+let authEchecs = 0;
+let authDernierCri = 0;
+
+/**
+ * L'échec d'écriture, dit une fois par minute au plus.
+ *
+ * Le premier jet avalait l'erreur en silence : un disque plein — le cas que le
+ * commentaire nommait lui-même — ne laissait AUCUNE trace. L'autre extrême est
+ * aussi mauvais : `console.error(e)` sur le chemin de chaque requête
+ * authentifiée, pendant une panne persistante, remplit le disque qui est
+ * justement en train de se remplir.
+ *
+ * Donc : une ligne structurée, au plus une par minute, qui porte le COMPTE des
+ * échecs depuis la dernière. Le message est borné à 120 caractères et rien
+ * d'autre n'en sort — ni l'agent, ni la requête, ni le justificatif.
+ */
+function crier(e) {
+  authEchecs += 1;
+  const now = Date.now();
+  if (now - authDernierCri < AUTH_LOG_MS) return;
+  authDernierCri = now;
+  const n = authEchecs;
+  authEchecs = 0;
+  console.error(JSON.stringify({
+    event: 'auth_touch_failed',
+    count: n,
+    code: (e && e.code) || (e && e.name) || 'unknown',
+    message: String((e && e.message) || '').slice(0, 120),
+  }));
+}
+
 function noteAuthentication(db, agent) {
   try {
     const now = nowIso();
+    // La clé EN COURS a servi. Indépendant de first_authenticated_at, parce
+    // qu'une rotation remet celle-ci à NULL et pas l'autre.
+    if (!agent.credential_first_used_at) {
+      db.prepare(
+        'UPDATE agents SET credential_first_used_at=? WHERE agent_id=? AND credential_first_used_at IS NULL',
+      ).run(now, agent.agent_id);
+      agent.credential_first_used_at = now;
+    }
     if (!agent.first_authenticated_at) {
       db.prepare(
         'UPDATE agents SET first_authenticated_at=?, last_authenticated_at=? WHERE agent_id=? AND first_authenticated_at IS NULL',
@@ -106,8 +156,9 @@ function noteAuthentication(db, agent) {
       db.prepare('UPDATE agents SET last_authenticated_at=? WHERE agent_id=?').run(now, agent.agent_id);
       agent.last_authenticated_at = now;
     }
-  } catch {
-    /* Lecture seule en cas d'echec : on n'empeche pas l'agent de travailler. */
+  } catch (e) {
+    // On n'empêche pas l'agent de travailler, mais on ne se tait pas non plus.
+    crier(e);
   }
 }
 

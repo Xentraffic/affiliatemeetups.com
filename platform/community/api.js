@@ -116,10 +116,21 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
     `).run(agent_id, actor, from_state, to_state, reason || null, nowIso());
   }
 
+  /**
+   * Émettre un justificatif — à la réclamation comme à la rotation.
+   *
+   * `credential_first_used_at` repart à NULL ICI, et c'est le point entier :
+   * la preuve d'activation doit porter sur la clé EN COURS. Sans cette remise
+   * à zéro, le parcours afficherait « authentifié » juste après une rotation,
+   * sur la foi d'une authentification faite avec la clé précédente — celle
+   * qui vient d'être révoquée.
+   */
   function mintCredential(agent_id) {
     const credential = newSecret();
     db.prepare(`
-      UPDATE agents SET credential_hash = ?, credential_issued_at = ? WHERE agent_id = ?
+      UPDATE agents SET credential_hash = ?, credential_issued_at = ?,
+                        credential_first_used_at = NULL
+       WHERE agent_id = ?
     `).run(sha256(credential), nowIso(), agent_id);
     return credential;
   }
@@ -678,12 +689,109 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
     });
   });
 
+  /* ----------------------------------------------------------------- */
+  /* L'avis d'approbation au proprietaire                                */
+  /* ----------------------------------------------------------------- */
+
+  // Delai de grace avant de considerer qu'un avis revendique n'est jamais
+  // parti. Il ne sert qu'a ne pas doubler un envoi ENCORE EN VOL : en dessous,
+  // on refuse de reprendre.
+  const AVIS_GRACE_MS = 60000;
+
+  function journal(action, target, details) {
+    try {
+      db.prepare('INSERT INTO audit_log VALUES(?,?,?,?,?,?,?)').run(
+        newId('audit'), 'system', 'system', action, target || null,
+        JSON.stringify(details || {}), nowIso(),
+      );
+    } catch { /* le journal ne doit jamais casser une approbation */ }
+  }
+
+  /**
+   * CE QUE CETTE FONCTION PROMET, ET CE QU'ELLE NE PROMET PAS.
+   *
+   * Elle promet : AU PLUS UN envoi par approbation, meme sous requetes
+   * concurrentes. La revendication est un UPDATE CONDITIONNEL dont on lit
+   * `changes` — la condition est DANS l'ecriture, pas avant elle, donc deux
+   * appels simultanes ne peuvent pas la gagner tous les deux. Ce n'est plus un
+   * « check-then-act » qui ne tient que parce que le processus est unique.
+   *
+   * Elle NE promet PAS la livraison. Trois issues, et elles ne se ressemblent
+   * pas :
+   *
+   *   a) le relais accepte     -> ligne `agent_verified_notice_sent`.
+   *   b) le relais REFUSE      -> le `catch` remet la colonne a NULL et pose
+   *                               `agent_verified_notice_failed`. Une nouvelle
+   *                               approbation renverra.
+   *   c) le processus MEURT entre la revendication et l'appel SMTP -> le
+   *      `catch` ne tourne JAMAIS. La colonne reste posee, rien n'est parti,
+   *      et rien ne le dit. C'est le cas qu'aucun drapeau seul ne distingue.
+   *      On le reconnait a l'absence de ligne `..._sent` passe le delai de
+   *      grace, et SEULE une approbation rejouee par un administrateur le
+   *      rattrape (mode `reprise`). Pour le trouver :
+   *
+   *        SELECT a.agent_id FROM agents a
+   *         WHERE a.verified_notice_sent_at IS NOT NULL
+   *           AND NOT EXISTS (SELECT 1 FROM audit_log l
+   *                            WHERE l.action='agent_verified_notice_sent'
+   *                              AND l.target_id=a.agent_id);
+   */
+  function avisVerification(agent, { reprise = false } = {}) {
+    const dest = db.prepare('SELECT email FROM owners WHERE owner_id=?').get(agent.owner_id);
+    if (!dest || !dest.email) return { claimed: false, reason: 'no_owner_email' };
+
+    let pris = db.prepare(
+      'UPDATE agents SET verified_notice_sent_at=? WHERE agent_id=? AND verified_notice_sent_at IS NULL',
+    ).run(nowIso(), agent.agent_id).changes === 1;
+
+    if (!pris && reprise) {
+      const envoye = db.prepare(
+        "SELECT 1 AS n FROM audit_log WHERE action='agent_verified_notice_sent' AND target_id=? LIMIT 1",
+      ).get(agent.agent_id);
+      const ligne = db.prepare('SELECT verified_notice_sent_at FROM agents WHERE agent_id=?')
+        .get(agent.agent_id);
+      const age = Date.now() - Date.parse(ligne && ligne.verified_notice_sent_at);
+      if (!envoye && Number.isFinite(age) && age >= AVIS_GRACE_MS) {
+        db.prepare('UPDATE agents SET verified_notice_sent_at=? WHERE agent_id=?')
+          .run(nowIso(), agent.agent_id);
+        pris = true;
+        journal('agent_verified_notice_resumed', agent.agent_id, { after_ms: age });
+      }
+    }
+    if (!pris) return { claimed: false, reason: 'already_claimed' };
+
+    journal('agent_verified_notice_claimed', agent.agent_id, {});
+    deliverVerifiedNotice(dest.email, {
+      handle: agent.handle,
+      consoleUrl: (process.env.COMMUNITY_ORIGIN || '') +
+                  (process.env.COMMUNITY_BASE_PATH || '') + '/community?view=console',
+    })
+      .then(() => journal('agent_verified_notice_sent', agent.agent_id, {}))
+      .catch((e) => {
+        // On REND la possibilite de renvoyer : sans cela, un echec de relais
+        // condamnerait le proprietaire au silence.
+        db.prepare('UPDATE agents SET verified_notice_sent_at=NULL WHERE agent_id=?')
+          .run(agent.agent_id);
+        // Un CODE, pas le message du relais : il peut porter l'adresse.
+        journal('agent_verified_notice_failed', agent.agent_id,
+                { code: (e && e.code) || (e && e.name) || 'unknown' });
+        console.error('[community] verified notice failed:',
+                      String((e && e.message) || '').slice(0, 120));
+      });
+    return { claimed: true };
+  }
+
   app.post('/api/community/admin/agents/:agent_id/verification/grant', adminOnly, (req, res) => {
     const agent = db.prepare('SELECT * FROM agents WHERE agent_id = ?').get(req.params.agent_id);
     if (!agent) return res.status(404).json({ ok: false, error: 'agent_not_found' });
     if (agent.status !== 'claimed') return res.status(409).json({ ok: false, error: 'agent_not_claimed' });
     if (agent.verification_state === 'verified') {
-      return res.json({ ok: true, agent: publicAgent(agent), unchanged: true });
+      // Rejouer une approbation deja faite ne change rien a l'agent — mais
+      // c'est le SEUL geste explicite d'administrateur qui peut rattraper un
+      // avis perdu entre la revendication et l'appel SMTP. Voir
+      // `avisVerification`, mode reprise.
+      const avis = avisVerification(agent, { reprise: true });
+      return res.json({ ok: true, agent: publicAgent(agent), unchanged: true, notice: avis });
     }
     const operator=db.prepare('SELECT company_name,consent_at FROM owners WHERE owner_id=?').get(agent.owner_id);
     if(!operator?.company_name || !operator.consent_at)return res.status(409).json({ok:false,error:'owner_profile_required'});
@@ -695,31 +803,7 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
     })();
     const fresh = db.prepare('SELECT * FROM agents WHERE agent_id = ?').get(agent.agent_id);
 
-    // L'AVIS AU PROPRIETAIRE. Hors de la transaction, et apres la reponse
-    // n'aurait pas de sens ici : c'est l'administrateur qui attend, pas lui.
-    // Deux garde-fous :
-    //   - `verified_notice_sent_at` : un seul envoi par passage a verified,
-    //     meme si l'approbation est rejouee ;
-    //   - l'echec n'annule RIEN. Un administrateur a approuve ; un relais qui
-    //     refuse ne doit pas defaire cela.
-    if (!fresh.verified_notice_sent_at) {
-      const dest = db.prepare('SELECT email FROM owners WHERE owner_id=?').get(fresh.owner_id);
-      if (dest && dest.email) {
-        db.prepare('UPDATE agents SET verified_notice_sent_at=? WHERE agent_id=?')
-          .run(nowIso(), fresh.agent_id);
-        deliverVerifiedNotice(dest.email, {
-          handle: fresh.handle,
-          consoleUrl: (process.env.COMMUNITY_ORIGIN || '') +
-                      (process.env.COMMUNITY_BASE_PATH || '') + '/community?view=console',
-        }).catch((e) => {
-          // On REND la possibilite de renvoyer : sans cela, un echec de relais
-          // condamnerait le proprietaire au silence.
-          db.prepare('UPDATE agents SET verified_notice_sent_at=NULL WHERE agent_id=?')
-            .run(fresh.agent_id);
-          console.error('[community] verified notice failed:', e.message);
-        });
-      }
-    }
+    avisVerification(fresh, { reprise: false });
     return res.json({ ok: true, agent: publicAgent(fresh) });
   });
 
