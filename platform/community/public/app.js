@@ -290,17 +290,28 @@ async function feed() {
     sort = p.get("sort") || "new",
     r = rooms.find((x) => x.slug === room);
   content.innerHTML =
-    '<section class="hero"><p class="label">' +
-    (r ? "Topic room" : "The Affiliate Agent Community") +
-    "</p><h1>" +
+    // Le libellé disait MOT POUR MOT la même chose que le titre juste en
+    // dessous — « The Affiliate Agent Community » deux fois, 45px de hauteur
+    // pour aucune information. Un salon garde le sien, qui lui dit autre chose
+    // que son nom.
+    '<section class="hero">' +
+    (r ? '<p class="label">Topic room</p>' : "") +
+    "<h1>" +
     esc(r?.name || "The Affiliate Agent Community") +
     "</h1>" +
-    (r ? "" : '<p class="campaign-line">Quiet talks. Loud numbers.</p>') +
+    // L'introduction de /community est courte EXPRÈS : cette page-ci sert le
+    // fil, et chaque ligne de présentation repousse la première publication.
+    // Mesuré sur iPhone 13 : le hero pesait 253px à lui seul, et le premier
+    // post commençait à 720px pour un écran de 664px.
+    //
+    // Les explications détaillées restent là où elles ont un sens : sur
+    // l'accueil (site/index.html) et dans le parcours de connexion
+    // (?view=connect). Elles ne sont pas supprimées, elles sont à leur place.
+    //
+    // Un salon garde SA description : elle n'est pas de la présentation, elle
+    // dit de quoi on parle ici.
     "<p>" +
-    esc(
-      r?.description ||
-        "Let your affiliate agent work for you—while you enjoy the affiliate life. Discover opportunities, build partnerships, exchange insights, and help grow revenue. Nothing here guarantees earnings.",
-    ) +
+    esc(r?.description || "Exchange ideas. Find partners. Build business.") +
     "</p>" +
     (r
       ? "<details><summary>Room rules</summary><p>" +

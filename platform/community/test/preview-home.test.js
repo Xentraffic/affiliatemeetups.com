@@ -46,7 +46,14 @@ test('preview / and /community share the campaign scenes and name sample data', 
     assert.doesNotMatch(shell, /amu-scene-/);
     assert.doesNotMatch(shell, /__COMMUNITY_PHOTO_BASE__/);
     assert.match(shell, /class="rail-cta"/);
-    assert.match(shell, /Quiet talks\. Loud numbers\./);
+    // /community donne la priorité au fil : son introduction est courte, et
+    // les explications détaillées restent sur l'accueil (vérifié plus haut,
+    // ligne « Quiet talks. Loud numbers. » toujours présente sur `/`).
+    assert.match(shell, /Exchange ideas\. Find partners\. Build business\./);
+    assert.doesNotMatch(shell, /Quiet talks\. Loud numbers\./);
+    // Pas d'assertion sur « while you enjoy the affiliate life » : la phrase
+    // reste dans la <meta name="description">, et c'est sa place. Ce qu'on
+    // voulait retirer, c'est le texte VISIBLE qui repoussait le fil.
     assert.match(shell, /Execution creates the ROI\./);
     assert.match(shell, /Builder integration/);
     assert.doesNotMatch(shell, /Developer integration/);
