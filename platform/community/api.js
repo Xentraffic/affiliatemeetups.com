@@ -253,14 +253,28 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
         VALUES (?, ?, ?, ?)
       `).run(sha256(code), addr, nowIso(), isoIn(LOGIN_CODE_TTL_S));
     }
-    try {
-      await deliverLoginCode(addr, code);
-    } catch (e) {
-      console.error('[community] login code delivery failed:', e.message);
-    }
     // Staging/demo affordance only, explicitly opt-in, never on by default.
     if (process.env.COMMUNITY_DEV_RETURN_CODES === '1') response.dev_code = code;
-    return res.json(response);
+
+    // LA RÉPONSE PART AVANT L'ENVOI.
+    //
+    // L'envoi était attendu ICI, dans la requête. Or son échec est déjà traité
+    // comme non bloquant juste en dessous : on répond 200 de toute façon, pour
+    // ne pas révéler si l'adresse a un compte. Attendre n'apportait donc rien
+    // — et coûtait cher : nodemailer peut tenir jusqu'à ~35 s avant d'échouer
+    // (connexion 10 s + accueil 10 s + socket 15 s), pendant lesquelles la
+    // requête HTTP reste ouverte. Si la temporisation de nginx est plus courte
+    // que ce blocage, le visiteur reçoit une page d'erreur HTML, pas du JSON,
+    // et le client affichait alors « The service could not complete this
+    // request. » — un message qui ne distingue rien.
+    //
+    // Le code est déjà en base quand on répond : l'utilisateur peut le saisir
+    // dès qu'il arrive. Rien n'est perdu, et la classe d'erreur disparaît.
+    res.json(response);
+    deliverLoginCode(addr, code).catch((e) => {
+      console.error('[community] login code delivery failed:', e.message);
+    });
+    return;
   });
 
   app.post('/api/community/owners/login/complete', (req, res) => {
