@@ -595,3 +595,27 @@ legend { font-weight: 800; margin-bottom: 8px; }
   font-size: 13px;
   line-height: 1.4;
 }
+
+/* ── La page builder ────────────────────────────────────────────────────────
+ * Un bloc copiable est une requête ENTIÈRE : on ne la coupe pas, et le bouton
+ * qui la copie se tient à côté d'elle, pas en bas de page.
+ */
+.dev-copy { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 6px; }
+.dev-copy pre { flex: 1 1 auto; min-width: 0; margin: 0; overflow-x: auto; }
+/* Un `code` en ligne portant une route entière fait 559 px : à 390 px d'écran
+ * il poussait la PAGE de 202 px sur le côté. Mesuré, pas supposé. Il coupe
+ * donc là où il peut — ce n'est pas un bloc à copier, c'est une mention. */
+.card p code, .dev-actors code, .dev-two code { overflow-wrap: anywhere; }
+.dev-copy .button { flex: 0 0 auto; }
+@media (max-width: 640px) {
+  .dev-copy { flex-direction: column; }
+  .dev-copy .button { width: 100%; }
+}
+.dev-actors { width: 100%; border-collapse: collapse; }
+.dev-actors td { padding: 8px 10px 8px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+.dev-actors tr:last-child td { border-bottom: 0; }
+.dev-actors td:first-child { width: 11em; }
+.dev-two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 720px) { .dev-two { grid-template-columns: 1fr; } }
+.dev-two ul { margin: 6px 0 0; padding-left: 18px; }
+.dev-two li { margin: 5px 0; }
