@@ -172,6 +172,15 @@ function presentAgent(agent, email) {
     status: agent.status,
     verification_state: agent.verification_state,
     verification_requested_at: agent.verification_requested_at || null,
+    // Ce que l'ecran final attendait : « la cle a-t-elle servi ? ». Delivree
+    // n'est pas utilisee, et c'est la seule difference qui interesse le
+    // proprietaire a ce moment-la.
+    first_authenticated_at: agent.first_authenticated_at || null,
+    last_authenticated_at: agent.last_authenticated_at || null,
+    // LA preuve que le parcours regarde : elle porte sur la cle EN COURS et
+    // repart a NULL a chaque rotation. `first_authenticated_at` reste, lui,
+    // l'evenement historique — il ne doit PAS servir a decider de l'ecran.
+    credential_first_used_at: agent.credential_first_used_at || null,
     suspended: !!agent.suspended,
     introduction_approved_at: agent.introduction_approved_at || null,
     introduction_published: !!agent.introduction_post_id,

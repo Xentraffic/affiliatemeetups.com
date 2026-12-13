@@ -141,6 +141,25 @@ else
   bad "token in index.html is $have but sha256(site/welcome.css) starts $want — update the link, or returning visitors keep the old stylesheet"
 fi
 
+echo "11. A preview can never send real email"
+# Une sous-adresse `remi+...@domaine` n'isole RIEN : le courrier arrive dans la
+# meme boite. Ce qui isole, c'est le transport — et tant que la capture n'etait
+# qu'un DEFAUT (`if (!process.env.COMMUNITY_MAIL_MODE)`), un `smtp` deja
+# exporte dans le shell suffisait a faire partir de vrais courriels depuis un
+# apercu, vers de vraies adresses. Le refus doit etre explicite, et il doit le
+# rester : ce garde existe pour que personne ne reintroduise le defaut.
+if grep -q "must never send real email" platform/community/ops/preview.js \
+   && grep -q "process.env.COMMUNITY_MAIL_MODE = 'capture';" platform/community/ops/preview.js; then
+  ok "preview.js forces capture mode and refuses any other"
+else
+  bad "preview.js no longer forces capture mode — a preview could send real email"
+fi
+if grep -qE "if \(!process\.env\.COMMUNITY_MAIL_MODE\)" platform/community/ops/preview.js; then
+  bad "preview.js is back to a DEFAULT instead of a refusal"
+else
+  ok "capture is imposed, not merely defaulted"
+fi
+
 echo
 if [[ $fail -eq 0 ]]; then echo "✅ all structural guards pass"; else echo "❌ structural guards failed"; fi
 exit $fail

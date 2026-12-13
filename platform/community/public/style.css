@@ -480,3 +480,118 @@ legend { font-weight: 800; margin-bottom: 8px; }
   .hero-rotator-toggle { display: none !important; }
 }
 
+
+/* ── Le parcours de connexion en surimpression ─────────────────────────────
+ *
+ * Desktop : le site reste visible derriere, assombri — on n'a pas quitte AMU,
+ * on a ouvert quelque chose par-dessus. Mobile : plein ecran, parce qu'une
+ * carte flottante sur 390px de large est une carte qu'on rate.
+ *
+ * C'est le CORPS qui defile, jamais la page derriere : l'en-tete et la
+ * progression restent visibles, donc on sait toujours ou on en est.
+ */
+#signup-overlay {
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--paper);
+  color: var(--ink);
+  width: 530px;
+  max-width: 92vw;
+  max-height: 92vh;
+  overflow: hidden;
+}
+#signup-overlay::backdrop { background: rgba(5, 6, 8, 0.74); }
+#signup-overlay .wrap { display: flex; flex-direction: column; max-height: 92vh; }
+.su-head {
+  padding: 16px 20px 0;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+}
+.su-head .t {
+  font-weight: 800; font-size: 13px; letter-spacing: 0.13em;
+  color: var(--muted); text-transform: uppercase;
+}
+.su-x {
+  background: none; border: 0; color: var(--muted); font-size: 24px; line-height: 1;
+  width: 44px; height: 44px; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.su-steps { display: flex; gap: 7px; padding: 13px 20px 0; }
+.su-steps i { flex: 1; height: 4px; border-radius: 99px; background: var(--paper-2); }
+.su-steps i.on { background: var(--raspberry); }
+.su-steps i.done { background: var(--teal); }
+.su-body { padding: 18px 20px 22px; overflow-y: auto; }
+.su-body h2 { font-size: 22px; margin: 0 0 6px; letter-spacing: -0.01em; }
+.su-body .lead { color: var(--muted); font-size: 14.5px; margin: 0 0 16px; }
+.su-body .primary, .su-body button.primary { width: 100%; }
+.su-msg {
+  display: block; border-radius: 10px; padding: 11px 13px;
+  font-size: 13.5px; margin: 0 0 14px;
+}
+.su-msg strong { display: block; margin-bottom: 3px; }
+.su-msg.ok { background: var(--ok-bg); color: var(--ok-fg); }
+.su-msg.err { background: var(--danger-bg); color: var(--danger-fg); }
+.su-msg.wait { background: var(--warn-bg); color: var(--warn-fg); }
+.su-box {
+  background: var(--white); border: 1px solid var(--line);
+  border-radius: 11px; padding: 14px; margin: 0 0 12px;
+}
+.su-box h3 {
+  font-size: 13px; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--raspberry); margin: 0 0 9px;
+}
+.su-box.priv h3 { color: var(--muted); }
+.su-box p { font-size: 13.5px; color: var(--muted); margin: 0 0 5px; }
+.su-copy { display: flex; gap: 8px; align-items: stretch; margin: 10px 0 4px; }
+.su-copy pre {
+  flex: 1; margin: 0; font: 12.5px/1.5 var(--mono);
+  background: var(--white); border: 1px solid var(--line); border-radius: 10px;
+  padding: 11px 12px; white-space: pre-wrap; word-break: break-word;
+}
+.su-wait {
+  display: flex; align-items: center; gap: 11px; background: var(--white);
+  border: 1px solid var(--line); border-radius: 11px; padding: 14px; margin: 0 0 13px;
+}
+.su-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--amber); flex: 0 0 auto; }
+.su-opt {
+  border: 1px solid var(--amber); background: var(--warn-bg);
+  border-radius: 10px; padding: 12px; margin: 10px 0 0;
+}
+.su-opt .w {
+  font: 700 9.5px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--amber); display: block; margin-bottom: 7px;
+}
+@media (max-width: 720px) {
+  #signup-overlay {
+    width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh;
+    border: 0; border-radius: 0; margin: 0; top: 0; left: 0;
+  }
+  #signup-overlay .wrap { max-height: 100dvh; height: 100dvh; }
+  .su-body { flex: 1; }
+}
+
+/* Les classes qui remplacent les styles en ligne de l'overlay.
+ *
+ * La page sert `style-src 'self'` : un attribut `style=` n'est PAS applique,
+ * silencieusement. Ecrit en ligne, le gabarit paraissait juste au relecteur et
+ * arrivait nu chez le visiteur. Le test de bout en bout l'a vu passer en
+ * violation de CSP dans la console — c'est pour cela qu'il echoue dessus. */
+.su-sub { display: block; font-size: 13px; color: var(--muted); }
+.su-wide { width: 100%; }
+.su-gap { margin-top: 14px; }
+.su-body .primary.su-gap { width: 100%; }
+
+/* Le message des conditions, a cote de la case.
+ *
+ * La validation native d'un champ `required` dans un <dialog> bloque l'envoi
+ * sans bulle visible : le bouton parait mort. Un refus explicite vaut mieux
+ * qu'un bouton qui ne repond pas. */
+.su-inline-error {
+  margin: -4px 0 12px 28px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  font-size: 13px;
+  line-height: 1.4;
+}
