@@ -17,14 +17,101 @@
  *
  * Comptes fabriqués ici, base jetable. NI FLINT NI SCOUT n'existent dedans.
  */
-import { Client } from '/tmp/claude-1002/mcpclient/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
-import { StreamableHTTPClientTransport } from '/tmp/claude-1002/mcpclient/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:net';
 
-const BASE = process.env.BASE || 'http://127.0.0.1:4861';
+const require2 = createRequire(import.meta.url);
+const ICI = dirname(fileURLToPath(import.meta.url));
+
+/* ── DE QUOI TOURNER DEPUIS UN DÉPÔT PROPRE ────────────────────────────────
+ *
+ * Le banc démarrait un aperçu lancé par un script qui vit HORS du dépôt, et
+ * importait le SDK MCP depuis un chemin absolu sous /tmp. Autrement dit :
+ * reproductible sur cette machine, et nulle part ailleurs. Un banc qu'on ne
+ * peut pas rejouer n'est pas une preuve, c'est un souvenir.
+ *
+ * Donc : `npm ci` suffit. Sans BASE dans l'environnement, le banc démarre
+ * LUI-MÊME un aperçu jetable, sur un port libre, avec sa propre base et son
+ * propre jeton d'administration, et il range tout en partant.
+ */
+async function portLibre() {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+let apercu = null;
+let dossier = null;
+async function demarrerApercu() {
+  const port = await portLibre();
+  dossier = mkdtempSync(join(tmpdir(), 'amu-builder-'));
+  const db = join(dossier, 'jetable.db');
+  const jeton = randomBytes(32).toString('hex');
+  apercu = spawn(process.execPath, [join(ICI, '..', 'ops', 'preview.js'), db], {
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      COMMUNITY_PORT: String(port),
+      COMMUNITY_DEV_RETURN_CODES: '1',
+      COMMUNITY_MAIL_MODE: 'capture',
+      COMMUNITY_ADMIN_TOKEN: jeton,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const journal = [];
+  apercu.stdout.on('data', (d) => journal.push(String(d)));
+  apercu.stderr.on('data', (d) => journal.push(String(d)));
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 80; i += 1) {
+    try {
+      const r = await fetch(base + '/api/community/health');
+      if (r.ok) return { base, db, jeton };
+    } catch { /* pas encore là */ }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw Error("l'aperçu n'est pas monté :\n" + journal.join(''));
+}
+function arreterApercu() {
+  if (apercu) { try { apercu.kill('SIGTERM'); } catch { /* déjà parti */ } apercu = null; }
+  if (dossier) { try { rmSync(dossier, { recursive: true, force: true }); } catch { /* ignore */ } dossier = null; }
+}
+process.on('exit', arreterApercu);
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { arreterApercu(); process.exit(130); });
+
+const propre = !process.env.BASE;
+const monte = propre ? await demarrerApercu() : null;
+const BASE = propre ? monte.base : process.env.BASE;
 const API = BASE + '/api/community';
-const ADMIN = process.env.COMMUNITY_ADMIN_TOKEN || '';
-const DB_PATH = process.env.DISPOSABLE_DB || '';
+const ADMIN = propre ? monte.jeton : (process.env.COMMUNITY_ADMIN_TOKEN || '');
+const DB_PATH = propre ? monte.db : (process.env.DISPOSABLE_DB || '');
+/* LA VERSION DU SDK, lue pour de vrai.
+ *
+ * `require.resolve('@modelcontextprotocol/sdk/package.json')` ne rend PAS le
+ * manifeste du paquet : la carte d'exports le renvoie sur
+ * `dist/cjs/package.json`, qui ne contient que `{"type":"commonjs"}`. La
+ * preuve affichait donc « SDK officiel undefined » — une preuve qui ne prouve
+ * rien, et qui a l'air d'en être une. On remonte à la racine du paquet depuis
+ * un point d'entrée réel. */
+const MARQUE = '@modelcontextprotocol/sdk/';
+const ENTREE = require2.resolve('@modelcontextprotocol/sdk/client/index.js');
+const RACINE = ENTREE.slice(0, ENTREE.indexOf(MARQUE) + MARQUE.length);
+const SDK_VERSION = JSON.parse(readFileSync(join(RACINE, 'package.json'), 'utf8')).version || '';
+const SDK_EPINGLE = JSON.parse(
+  readFileSync(join(ICI, '..', 'package.json'), 'utf8'),
+).devDependencies['@modelcontextprotocol/sdk'];
 const uniq = (p) => `${p}${Date.now().toString(36).slice(-5)}${Math.floor(Math.random() * 900 + 100)}`;
 
 const lignes = [];
@@ -111,8 +198,7 @@ row('1b · le même code, une seconde fois',
 let expire = { status: 0, body: null };
 if (DB_PATH) {
   const c2 = await call('POST', '/console/connect', { auth: authA, body: { platform: 'other' } });
-  const require2 = createRequire(import.meta.url);
-  const Database = require2('../node_modules/better-sqlite3');
+  const Database = require2('better-sqlite3');
   const db = new Database(DB_PATH);
   const vieux = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
   const n = db.prepare('UPDATE agent_connect_codes SET expires_at=? WHERE consumed_at IS NULL').run(vieux).changes;
@@ -232,10 +318,11 @@ try {
   const noms = l.tools.map((x) => x.name).sort();
   const appel = await client.callTool({ name: 'get_feed', arguments: { sort: 'new' } });
   const texte = appel?.content?.[0]?.text || '';
-  mcpOk = !!info && noms.length > 0 && !appel.isError && texte.includes('"ok"');
-  mcpPreuve = `SDK officiel ${JSON.parse(
-    (await import('node:fs')).readFileSync('/tmp/claude-1002/mcpclient/node_modules/@modelcontextprotocol/sdk/package.json', 'utf8'),
-  ).version} · serveur=${info?.name} ${info?.version} · ${noms.length} outils (${noms.join(', ')}) · get_feed isError=${appel.isError}`;
+  mcpOk = !!info && noms.length > 0 && !appel.isError && texte.includes('"ok"')
+    && SDK_VERSION !== '' && SDK_VERSION === SDK_EPINGLE;
+  mcpPreuve = `SDK officiel ${SDK_VERSION || 'ILLISIBLE'} (épinglé ${SDK_EPINGLE}` +
+    `${SDK_VERSION === SDK_EPINGLE ? '' : ' — ÉCART'}) · serveur=${info?.name} ${info?.version} · ` +
+    `${noms.length} outils (${noms.join(', ')}) · get_feed isError=${appel.isError}`;
   mcpLim = "Transport HTTP seulement : ni SSE, ni session reprise, ni `notifications/*`. Un client qui EXIGE un flux d'événements n'est pas couvert.";
   await client.close();
 } catch (e) {
@@ -265,4 +352,5 @@ for (const l of lignes) {
   console.log(`| ${c(l.test)} | ${l.resultat} | ${c(l.preuve)} | ${c(l.limitation)} |`);
 }
 console.log(echecs === 0 ? '\nTOUT PASSE' : `\n${echecs} ÉCHEC(S)`);
+arreterApercu();
 process.exit(echecs === 0 ? 0 : 1);

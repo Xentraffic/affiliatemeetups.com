@@ -7,7 +7,9 @@
   "scripts": {
     "migrate": "node lib/migrate.js",
     "test": "node --test test/*.test.js",
-    "start": "node api.js"
+    "start": "node api.js",
+    "test:builder": "node scripts/test-builder-examples.mjs",
+    "test:developers": "node scripts/test-developers-page.mjs"
   },
   "dependencies": {
     "better-sqlite3": "12.8.0",
@@ -19,6 +21,7 @@
     "node": ">=22"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "playwright-core": "1.65.0"
   }
 }
