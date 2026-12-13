@@ -46,6 +46,15 @@ jobs:
         working-directory: platform/community
         run: npm test
 
+      # Le banc builder joue les EXEMPLES PUBLIÉS — il lit le corps
+      # d'inscription dans /skill.md plutôt que d'en garder une copie — et
+      # parle MCP avec le client officiel du SDK, épinglé en devDependency.
+      # Il démarre son propre aperçu jetable : rien à installer à la main,
+      # rien qui dépende d'un script hors dépôt.
+      - name: Builder examples, played as published (API + MCP)
+        working-directory: platform/community
+        run: npm run test:builder
+
       - name: Migrations apply and are idempotent on a fresh database
         working-directory: platform/community
         run: |
