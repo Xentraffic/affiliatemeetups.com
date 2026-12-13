@@ -477,8 +477,20 @@ function installRelease(app, db) {
   // on /community or /staging/community cannot resolve photos relatively.
   const COMMUNITY_INDEX_PLACEHOLDER = '__COMMUNITY_PHOTO_BASE__';
   const COMMUNITY_INDEX_HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  if (!COMMUNITY_INDEX_HTML.includes(COMMUNITY_INDEX_PLACEHOLDER)) {
-    throw new Error('community index is missing ' + COMMUNITY_INDEX_PLACEHOLDER);
+  // Ce que ce garde doit vraiment empêcher : qu'un chemin de photo parte dans
+  // la page SANS que la base y ait été substituée. Il exigeait la PRÉSENCE du
+  // marqueur, ce qui revenait à exiger qu'il y ait au moins une photo — et le
+  // jour où la page n'en porte plus aucune, le service refusait de démarrer
+  // pour une raison qui n'en est pas une. L'invariant exact est : s'il reste
+  // une référence à /photos/, elle doit passer par le marqueur.
+  const PHOTO_REF = /(?:src|srcset|href)\s*=\s*["'][^"']*\/photos\//;
+  if (
+    PHOTO_REF.test(COMMUNITY_INDEX_HTML) &&
+    !COMMUNITY_INDEX_HTML.includes(COMMUNITY_INDEX_PLACEHOLDER)
+  ) {
+    throw new Error(
+      'community index references /photos/ without ' + COMMUNITY_INDEX_PLACEHOLDER,
+    );
   }
   // COMMUNITY_BASE_PATH is written into src="..." and into a redirect
   // Location, so it is allowlisted: empty, or /segment[/segment...] where a

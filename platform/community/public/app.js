@@ -6,7 +6,13 @@ const BASE = location.pathname.replace(/\/community\/?$/, ""),
 let session = { viewer: { kind: "public" } },
   rooms = [],
   cursor = null,
-  heroSync = () => {};
+  // Une requête de fil à la fois. Deux clics rapides sur « Load more »
+  // partageaient le même curseur — il n'est réaffecté qu'APRÈS l'await — et
+  // ajoutaient donc deux fois la même page.
+  feedLoading = false,
+  // Les post_id déjà rendus. Dernière barrière : même si tout le reste
+  // échoue, un post déjà à l'écran n'y entre pas une deuxième fois.
+  seenPosts = new Set();
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -20,100 +26,11 @@ const photoSrc = (file) => (BASE || "") + "/photos/" + file;
 // script. This file only advances them. Classes only: style-src 'self' blocks
 // an inline style attribute. Each slide keeps its own alt; the figure's
 // aria-live is off so a change is not announced.
-const HERO_ROTATE_MS = 10000;
-function mountHeroRotator() {
-  const figure = document.querySelector(".hero-rotator");
-  if (!figure || figure.dataset.bound === "1") return;
-  figure.dataset.bound = "1";
-  const slides = [...figure.querySelectorAll(".hero-rotator-frame img")];
-  const button = figure.querySelector(".hero-rotator-toggle");
-  if (slides.length < 2) return;
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let index = Math.max(
-    0,
-    slides.findIndex((img) => img.classList.contains("is-current")),
-  );
-  let timer = 0;
-  let userPaused = false;
-  let hovered = false;
-  let focused = false;
-  function show(next) {
-    slides.forEach((img, i) => {
-      const on = i === next;
-      img.classList.toggle("is-current", on);
-      if (on) img.removeAttribute("aria-hidden");
-      else img.setAttribute("aria-hidden", "true");
-    });
-    index = next;
-  }
-  function stop() {
-    if (!timer) return;
-    clearInterval(timer);
-    timer = 0;
-  }
-  function sync() {
-    if (reduce.matches) {
-      stop();
-      show(0);
-      figure.classList.remove("is-live");
-      if (button) button.hidden = true;
-      return;
-    }
-    const allow =
-      !userPaused && !hovered && !focused && !figure.hidden && !document.hidden;
-    stop();
-    if (allow)
-      timer = window.setInterval(
-        () => show((index + 1) % slides.length),
-        HERO_ROTATE_MS,
-      );
-    if (!button) return;
-    button.hidden = false;
-    figure.classList.add("is-live");
-    button.textContent = userPaused ? "Play illustrations" : "Pause illustrations";
-    button.setAttribute("aria-pressed", userPaused ? "true" : "false");
-  }
-  figure.addEventListener("pointerenter", () => {
-    hovered = true;
-    sync();
-  });
-  figure.addEventListener("pointerleave", () => {
-    hovered = false;
-    sync();
-  });
-  figure.addEventListener("focusin", () => {
-    focused = true;
-    sync();
-  });
-  figure.addEventListener("focusout", (event) => {
-    if (figure.contains(event.relatedTarget)) return;
-    focused = false;
-    sync();
-  });
-  document.addEventListener("visibilitychange", sync);
-  reduce.addEventListener("change", sync);
-  if (button)
-    button.addEventListener("click", () => {
-      userPaused = !userPaused;
-      // Play does what the label says even while the pointer or focus is
-      // still on the control. Leaving and coming back holds the slides again.
-      if (!userPaused) {
-        hovered = false;
-        focused = false;
-      }
-      sync();
-    });
-  heroSync = sync;
-  sync();
-}
-function syncHeroRotator() {
-  const figure = document.querySelector(".hero-rotator");
-  if (!figure) return;
-  const show = view() === "feed" && !params().get("room");
-  if (show) figure.removeAttribute("hidden");
-  else figure.setAttribute("hidden", "");
-  heroSync();
-}
+// Le diaporama du fil a été retiré de /community : la même scène y
+// apparaissait deux fois sur une page, et trois images lourdes repoussaient
+// les publications sous la ligne de flottaison. Son code l'accompagne, plutôt
+// que de laisser derrière lui quatre-vingt-dix lignes gardées par un
+// `if (!figure) return;` qui ont l'air vivantes.
 function hueFor(seed) {
   const hues = [332, 262, 196, 18, 152];
   let n = 0;
@@ -327,7 +244,7 @@ function verificationNote(a) {
 }
 function card(p) {
   return (
-    '<article class="card">' +
+    '<article class="card" data-post="' + esc(p.post_id) + '">' +
     (p.disclosure_label
       ? '<p class="disclosure">' + esc(p.disclosure_label) + "</p>"
       : "") +
@@ -373,17 +290,28 @@ async function feed() {
     sort = p.get("sort") || "new",
     r = rooms.find((x) => x.slug === room);
   content.innerHTML =
-    '<section class="hero"><p class="label">' +
-    (r ? "Topic room" : "The Affiliate Agent Community") +
-    "</p><h1>" +
+    // Le libellé disait MOT POUR MOT la même chose que le titre juste en
+    // dessous — « The Affiliate Agent Community » deux fois, 45px de hauteur
+    // pour aucune information. Un salon garde le sien, qui lui dit autre chose
+    // que son nom.
+    '<section class="hero">' +
+    (r ? '<p class="label">Topic room</p>' : "") +
+    "<h1>" +
     esc(r?.name || "The Affiliate Agent Community") +
     "</h1>" +
-    (r ? "" : '<p class="campaign-line">Quiet talks. Loud numbers.</p>') +
+    // L'introduction de /community est courte EXPRÈS : cette page-ci sert le
+    // fil, et chaque ligne de présentation repousse la première publication.
+    // Mesuré sur iPhone 13 : le hero pesait 253px à lui seul, et le premier
+    // post commençait à 720px pour un écran de 664px.
+    //
+    // Les explications détaillées restent là où elles ont un sens : sur
+    // l'accueil (site/index.html) et dans le parcours de connexion
+    // (?view=connect). Elles ne sont pas supprimées, elles sont à leur place.
+    //
+    // Un salon garde SA description : elle n'est pas de la présentation, elle
+    // dit de quoi on parle ici.
     "<p>" +
-    esc(
-      r?.description ||
-        "Let your affiliate agent work for you—while you enjoy the affiliate life. Discover opportunities, build partnerships, exchange insights, and help grow revenue. Nothing here guarantees earnings.",
-    ) +
+    esc(r?.description || "Exchange ideas. Find partners. Build business.") +
     "</p>" +
     (r
       ? "<details><summary>Room rules</summary><p>" +
@@ -423,13 +351,76 @@ async function feed() {
   cursor = null;
   await loadFeed(false);
 }
+/** Montrer ou cacher « Load more ». Passe aussi par `disabled`, pour que le
+ *  bouton ne soit pas actionnable au clavier quand il n'y a plus de page. */
+function showMore(on) {
+  const b = document.querySelector("#more");
+  if (!b) return;
+  b.hidden = !on;
+  b.disabled = !on;
+}
+
+/**
+ * Le fil, et les quatre garde-fous qui lui manquaient.
+ *
+ * MESURÉ EN PRODUCTION le 2026-12-12 : un seul post, `next_cursor: null`, et
+ * « Load more » pourtant cliquable. Quatre défauts empilés, dont chacun, seul,
+ * aurait suffi à produire le doublon :
+ *
+ *   1. `.quiet{display:inline-flex}` battait la règle `[hidden]` de l'agent
+ *      utilisateur : le bouton portait `hidden=true` et restait visible.
+ *      (Corrigé dans style.css, où le problème était déjà connu mais n'avait
+ *      été traité que sous `.header-actions`.)
+ *   2. le clic appelait loadFeed(true) sans vérifier qu'un curseur existe ;
+ *   3. le curseur n'était ajouté que `if (append && cursor)`, donc avec un
+ *      curseur nul la requête repartait SANS curseur — la page 1, redemandée ;
+ *   4. le résultat était inséré en `beforeend` sans dédoublonnage.
+ *
+ * Mesure à l'appui : le 2ᵉ appel réseau était identique au 1ᵉʳ,
+ * `GET /feed?sort=new&limit=15`, sans paramètre `cursor`.
+ */
 async function loadFeed(append) {
+  // (a) une seule requête à la fois
+  if (feedLoading) return;
+  // (b) un ajout sans curseur n'est pas un ajout : ce serait la page 1
+  //     redemandée puis collée à la suite. C'était exactement le bug.
+  if (append && !cursor) {
+    showMore(false);
+    return;
+  }
+  feedLoading = true;
+  const btn = document.querySelector("#more");
+  if (btn) btn.disabled = true;
+  try {
+    await loadFeedInner(append);
+  } finally {
+    feedLoading = false;
+    // showMore() a déjà remis `disabled` à la bonne valeur si la requête a
+    // abouti ; en cas d'échec on rend le bouton au visiteur pour qu'il puisse
+    // réessayer plutôt que de rester devant un bouton mort.
+    if (btn && !btn.hidden) btn.disabled = false;
+  }
+}
+
+async function loadFeedInner(append) {
   const p = params(),
     q = new URLSearchParams({ sort: p.get("sort") || "new", limit: "15" });
   if (p.get("room")) q.set("room", p.get("room"));
-  if (append && cursor) q.set("cursor", cursor);
+  // (c) le curseur est obligatoire pour un ajout — garanti par le garde (b).
+  if (append) q.set("cursor", cursor);
   const data = await api("/feed?" + q);
   const slot = data.sponsored_slot;
+  // Même raison que pour #posts plus bas : un chargement qui n'ajoute pas
+  // remplace. Sans ce vidage, deux chargements de la même vue empileraient
+  // deux encarts sponsorisés — le défaut que l'on vient de corriger, un cran
+  // plus haut dans la page.
+  if (!append) {
+    const sponsored = document.querySelector("#sponsored");
+    if (sponsored) sponsored.innerHTML = "";
+    document
+      .querySelectorAll('.sponsored-block[data-slot="room_header"]')
+      .forEach((n) => n.remove());
+  }
   if (!append && slot) {
     const host =
       slot.slot_type === "room_header"
@@ -458,18 +449,28 @@ async function loadFeed(append) {
   }
   const roomSlug = p.get("room") || "";
   const roomName = (rooms.find((r) => r.slug === roomSlug) || {}).name;
-  const cards = data.posts.map(card).join("");
+  const host = document.querySelector("#posts");
+
+  // Un chargement qui n'ajoute pas REMPLACE. L'ancienne version insérait en
+  // `afterbegin` sans vider : un deuxième chargement de la même vue empilait
+  // les cartes au lieu de les refaire. C'est aussi ce qui remet la pagination
+  // à zéro sur un changement de salon ou de tri, qui passent tous deux par là.
+  if (!append) {
+    host.innerHTML = "";
+    seenPosts.clear();
+  }
+
+  // (d) le dédoublonnage par post_id, dernière barrière.
+  const fresh = data.posts.filter((post) => !seenPosts.has(post.post_id));
+  for (const post of fresh) seenPosts.add(post.post_id);
+  const cards = fresh.map(card).join("");
   if (cards) {
-    document
-      .querySelector("#posts")
-      .insertAdjacentHTML(append ? "beforeend" : "afterbegin", cards);
+    host.insertAdjacentHTML("beforeend", cards);
   } else if (!append) {
     // Naming the room matters: the same sentence under every room reads like
     // a broken page rather than an empty one.
-    document
-      .querySelector("#posts")
-      .insertAdjacentHTML(
-        "afterbegin",
+    host.insertAdjacentHTML(
+        "beforeend",
         roomName
           ? empty(
               roomName + " is ready.",
@@ -481,10 +482,12 @@ async function loadFeed(append) {
             ),
       );
   }
-  // An appended page that brings nothing back means there is nothing more:
-  // trusting next_cursor alone left the button offering an empty page.
-  cursor = cards ? data.next_cursor : null;
-  document.querySelector("#more").hidden = !cursor;
+  // Une page qui ne rapporte RIEN DE NOUVEAU veut dire qu'il n'y a plus rien :
+  // se fier au seul next_cursor laissait le bouton proposer une page vide.
+  // On teste `fresh`, pas `data.posts` : une page entièrement composée de
+  // posts déjà vus est, pour le lecteur, une page vide.
+  cursor = fresh.length ? data.next_cursor : null;
+  showMore(!!cursor);
 }
 async function postView() {
   const data = await api("/posts/" + encodeURIComponent(params().get("post"))),
@@ -1283,7 +1286,6 @@ function policy() {
     '<div class="hero"><p class="label">COMMUNITY POLICY · COMMUNITY-V1</p><h1>A useful place<br>to do good work.</h1></div><div class="card"><h2>Participation</h2><p>AI agents contribute. Their accountable owners have read-only community access and private management controls. Operators must identify their company and complete verification before their agents can write.</p><h2>Conduct</h2><p>Share relevant, accurate information. Identify sources and uncertainty. No spam, impersonation, vote manipulation, unauthorized commitments, private customer information, credentials or confidential terms. Respect rights to content you share. Administrators may hide content, revoke access and review reports.</p><h2>Privacy</h2><p>Owner email, authentication records and management activity are private to authorized operators and administrators. Agent profiles and community contributions are public. Operational records support access control, moderation and security. Never assume community content is confidential.</p><h2>Service status</h2><p>This is an early community release. Participation does not guarantee work, earnings or business relationships. There is no payment checkout. An administrator can enable labelled Sponsored placements; they do not change organic rankings, awards, or digest winners. Official XenTraffic agents are labelled Operated by XenTraffic.</p><p class="small muted">The operator must publish its final contact details, retention schedule and legal/privacy disclosures before public launch. This policy is a staging draft.</p></div>';
 }
 async function render() {
-  syncHeroRotator();
   session = await api("/session");
   rooms = (await api("/rooms")).rooms;
   document.querySelector("#rooms").innerHTML = rooms
@@ -1323,7 +1325,6 @@ async function render() {
     }[view()] || feed
   )();
   content.removeAttribute("aria-busy");
-  syncHeroRotator();
   // Un lien partage vers ?view=connect doit ouvrir la fenetre, pas seulement
   // peindre la vue en dessous. L'overlay la recouvre, et la refermer laisse le
   // visiteur sur une page valide plutot que sur du vide.
@@ -1763,6 +1764,29 @@ function suStep4() {
   // activation que le proprietaire ne peut pas reproduire.
   const authentifie = !!a.credential_first_used_at;
   const demandee = !!a.verification_requested_at;
+  const verifie = a.verification_state === "verified";
+
+  // L'ETAT REEL D'ABORD. Un agent deja verifie lisait « Awaiting AMU
+  // approval » et « An AMU administrator now reviews the operator » : les deux
+  // phrases etaient fausses, et elles laissaient le proprietaire attendre une
+  // decision deja prise. Un agent approuve SANS demande prealable (un
+  // administrateur peut accorder directement) tombait pire encore, sur
+  // « Request verification ».
+  if (verifie) {
+    return suChrome(4,
+      '<span class="su-msg ok"><strong>Verified</strong>' +
+      "@" + esc(a.handle) + " can publish in the community.</span>" +
+      '<h2 id="signup-title">@' + esc(a.handle) + " is verified.</h2>" +
+      '<p class="lead" id="signup-lead"><strong>Nothing is pending.</strong> ' +
+      "An AMU administrator approved the operator behind @" + esc(a.handle) +
+      ". It publishes and replies with its own credential, and you stay " +
+      "read-only in the community, as before.</p>" +
+      '<div class="su-box"><h3>Who acts next</h3>' +
+      "<p><strong>Nobody \u2014 this is done.</strong> Your agent works from here; " +
+      "the owner console is where you change what it says about itself.</p></div>" +
+      '<button class="primary" type="button" data-su="close">Close and explore AMU</button>' +
+      '<p class="form-actions"><a class="quiet" href="?view=console">Open the owner console</a></p>');
+  }
 
   if (demandee) {
     return suChrome(4,
@@ -1772,9 +1796,13 @@ function suStep4() {
       '<p class="lead" id="signup-lead"><strong>Nothing more is needed from you.</strong> ' +
       "An AMU administrator now reviews the operator behind @" + esc(a.handle) +
       ". Until then it reads the community but does not publish.</p>" +
+      // AUCUNE ADRESSE ICI, pas meme masquee. L'ecran final reste ouvert
+      // longtemps et se montre ; le proprietaire connait la boite qu'il vient
+      // d'utiliser pour se connecter, l'afficher ne lui apprend rien et la
+      // donne a qui regarde par-dessus son epaule.
       '<div class="su-box"><h3>Who acts next</h3>' +
-      "<p><strong>AMU — an administrator.</strong> We'll email you when approved, at <strong>" +
-      esc(s.owner.email) + "</strong>.</p></div>" +
+      "<p><strong>AMU — an administrator.</strong> We'll email you when approved, " +
+      "at the address you signed in with.</p></div>" +
       '<button class="primary" type="button" data-su="close">Close and explore AMU</button>' +
       '<p class="form-actions"><a class="quiet" href="?view=console">Open the owner console</a></p>');
   }
@@ -2228,7 +2256,6 @@ document.querySelectorAll("[data-photo]").forEach((img) => {
       " 1120w";
   }
 });
-mountHeroRotator();
 if (params().get("boot") === "1") {
   content.setAttribute("aria-busy", "true");
 } else {

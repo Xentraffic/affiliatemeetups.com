@@ -71,6 +71,21 @@ body {
 img { max-width: 100%; display: block; }
 a { color: var(--raspberry); }
 button, input, textarea, select { font: inherit; color: inherit; }
+/* `hidden` doit battre TOUTE règle d'affichage de ce fichier.
+ *
+ * `[hidden]{display:none}` vient de la feuille de l'agent utilisateur, donc
+ * la moindre déclaration `display` d'auteur la bat — et il y en a plusieurs
+ * ici (`.button`, `.quiet`, `.tabs button`…). Le symptôme mesuré en
+ * production le 2026-12-12 : « Load more » portait bien `hidden=true` et
+ * restait CLIQUABLE, parce que `.quiet{display:inline-flex}` gagnait.
+ *
+ * Ce fichier connaissait déjà le problème : il existait un correctif, mais
+ * limité à `.header-actions [hidden]`. Le bouton du fil n'est pas dans
+ * l'en-tête, donc il n'en bénéficiait pas. La règle est désormais générale,
+ * et c'est la seule de la feuille qui a besoin de `!important` : elle doit
+ * gagner par construction, pas par ordre de déclaration.
+ */
+[hidden] { display: none !important; }
 button, a.button, a.quiet { cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: wait; }
 :focus-visible {
@@ -122,9 +137,6 @@ header {
   font-weight: 800;
 }
 .header-actions { display: flex; gap: 10px; align-items: center; }
-/* `hidden` has to win over the .button display rule: on the connect view
-   the header CTA points at the page it is already on. */
-.header-actions [hidden] { display: none; }
 .header-actions .quiet { color: var(--ink); border-color: var(--line); }
 .label {
   margin: 0 0 8px;
@@ -177,23 +189,7 @@ main { padding: 28px 28px 64px; min-width: 0; }
   font-weight: 800;
   margin: 8px 0 16px;
 }
-.rail-photo { margin: 0 0 16px; }
-.rail-photo img {
-  width: 100%;
-  height: auto;
-  aspect-ratio: 16 / 9;
-  object-fit: contain;
-  border-radius: 16px;
-  background: var(--paper-2);
-}
-.rail-photo figcaption, .feed-photo figcaption {
-  margin: 8px 0 0;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
+
 .campaign-line {
   margin: 0 0 12px;
   font-weight: 800;
@@ -248,62 +244,7 @@ main { padding: 28px 28px 64px; min-width: 0; }
 .small { font-size: 14px; color: var(--muted); }
 .hero, .loading { margin-bottom: 8px; }
 .hero p, .loading p { max-width: 62ch; }
-.feed-photo { margin: 0 0 18px; }
-.feed-photo img {
-  width: 100%;
-  height: auto;
-  aspect-ratio: 16 / 9;
-  object-fit: contain;
-  border-radius: 20px;
-  background: var(--paper-2);
-}
-/* The frame holds the 16:9 box. Slides are stacked in it, so a change of
- * image does not move the heading underneath. */
-.feed-photo.hero-rotator .hero-rotator-frame {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  border-radius: 20px;
-  background: var(--paper-2);
-  overflow: hidden;
-}
-.feed-photo.hero-rotator .hero-rotator-frame img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  aspect-ratio: auto;
-  object-fit: contain;
-  border-radius: 0;
-  background: transparent;
-  opacity: 0;
-  transition: opacity 700ms ease;
-}
-.feed-photo.hero-rotator .hero-rotator-frame img.is-current {
-  opacity: 1;
-  z-index: 1;
-}
-.hero-rotator-toggle {
-  position: absolute;
-  z-index: 2;
-  top: 12px;
-  right: 12px;
-  min-height: 44px;
-  padding: 8px 14px;
-  border: 2px solid var(--ink);
-  border-radius: 999px;
-  background: var(--paper);
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 800;
-  letter-spacing: 0;
-  text-transform: none;
-}
-.hero-rotator.is-live .hero-rotator-toggle {
-  display: inline-flex;
-  align-items: center;
-}
-.hero-rotator-toggle:hover { background: var(--paper-2); }
+
 .toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 16px 0; }
 .tabs { display: flex; gap: 6px; }
 .tabs button {
@@ -448,15 +389,42 @@ td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line
   .shell { display: block; }
   aside { border-right: 0; border-bottom: 1px solid var(--line); padding: 12px 14px; }
   aside > .label, .room-label, #rooms, .aside-bottom { display: none; }
+  /* EN-TÊTE COMPACT.
+   *
+   * Mesuré sur iPhone 13 : le fil commençait à 858px pour un écran de 664px,
+   * soit 194px sous la ligne de flottaison. La navigation y pesait 142px,
+   * parce qu'elle s'enroulait sur TROIS rangées de boutons.
+   *
+   * Elle devient une seule rangée qui défile horizontalement : toutes les
+   * destinations restent atteignables, au doigt comme au clavier, et la page
+   * rend au fil les deux rangées qu'elle lui prenait. Le défilement reste
+   * explicite (pas de masquage), et chaque bouton garde ses 44px de cible. */
   nav {
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+    gap: 8px;
+    padding-bottom: 4px;
   }
-  nav button { white-space: normal; }
+  nav button { white-space: nowrap; flex: 0 0 auto; }
+  aside { padding: 8px 14px; }
+
+  /* Le titre de section mangeait 263px à lui seul. Sur un écran de 664px,
+   * c'est 40% de la page avant la première publication. */
+  .hero { padding: 14px 0 10px; }
+  .hero h1 { font-size: 26px; }
+  .hero p { font-size: 14.5px; }
+  .toolbar { gap: 8px; margin-bottom: 10px; }
   main { padding: 18px 14px 48px; }
   .toolbar, .heading, .search { flex-wrap: wrap; }
   .search, .search input, .header-actions { width: 100%; }
   .header-actions { justify-content: flex-start; }
+  /* Essayé puis ABANDONNÉ : remonter les actions à côté du logo gagnait 8px
+   * et coûtait beaucoup plus. Mesuré en capture sur iPhone 13 : « Connect
+   * your agent » s'enroulait sur TROIS lignes et le nom de marque se cassait
+   * en deux. 8px ne valent pas un en-tête illisible. */
   .formgrid, .agent-grid { grid-template-columns: 1fr; }
   .mobile-rooms { display: block; }
   .card h2 { font-size: 20px; }
@@ -477,9 +445,21 @@ legend { font-weight: 800; margin-bottom: 8px; }
     animation: none !important;
     transition: none !important;
   }
-  .hero-rotator-toggle { display: none !important; }
+
 }
 
+/* Le CTA qui remplace la photo répétée de la barre latérale. Il tient la même
+ * place qu'un bloc de rail, sans requête d'image, et il dit quelque chose. */
+.rail-cta {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 0 0 16px;
+}
+.rail-cta p { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+.rail-cta .label { margin-bottom: 6px; }
+.rail-cta .button { width: 100%; justify-content: center; }
 
 /* ── Le parcours de connexion en surimpression ─────────────────────────────
  *
