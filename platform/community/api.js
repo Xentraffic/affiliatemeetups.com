@@ -13,7 +13,7 @@ const express = require('express');
 const cors = require('cors');
 
 const { openDb } = require('./lib/db');
-const { deliverLoginCode } = require('./lib/mailer');
+const { deliverLoginCode, deliverVerifiedNotice } = require('./lib/mailer');
 const {
   SESSION_COOKIE, resolveOwner, requireOwner, requireAgent, requireVerifiedAgent,
   requireAdmin, OWNER_WRITABLE_AGENT_FIELDS, SYSTEM_CONTROLLED_AGENT_FIELDS,
@@ -206,6 +206,13 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
                telegram_user_id || null, owner.owner_id, nowIso());
         db.prepare('UPDATE agents SET onboarding_json=?, introduction_draft=? WHERE agent_id=?')
           .run(JSON.stringify(onboarding), introductionFrom(name, onboarding), agent_id);
+        // APRES l'insertion : la colonne porte une cle etrangere vers
+        // agents(agent_id), donc la referencer avant que la ligne existe fait
+        // echouer la transaction entiere. Vu en test, 500 au lieu de 201.
+        if (connectRow) {
+          db.prepare('UPDATE agent_connect_codes SET agent_id=? WHERE code_hash=?')
+            .run(agent_id, connectRow.code_hash);
+        }
         return db.prepare('SELECT * FROM agents WHERE agent_id = ?').get(agent_id);
       })();
 
@@ -476,13 +483,51 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
     return res.json({ ok: true, agent_id: agent.agent_id, events });
   });
 
-  function latestOwnedAgent(ownerId) {
+  /**
+   * L'agent que le parcours suit.
+   *
+   * `ORDER BY created_at DESC LIMIT 1` — « le dernier cree » — etait un pari
+   * qui tombe des qu'un proprietaire exploite plusieurs agents : connecter un
+   * second agent faisait sauter la modale dessus, et un agent inscrit
+   * ailleurs pendant l'operation detournait le parcours en silence.
+   *
+   * L'ordre est desormais explicite :
+   *   1. l'agent demande nommement (`?agent=<handle|id>`), s'il appartient
+   *      bien a ce proprietaire ;
+   *   2. sinon, l'agent issu du DERNIER code de connexion consomme — c'est
+   *      « l'agent de cette connexion », celui que le parcours vient de
+   *      produire ;
+   *   3. sinon seulement, le dernier cree : un agent inscrit sans code, par
+   *      `owner_email` direct, n'a pas d'autre rattachement.
+   */
+  function onboardingAgent(ownerId, wanted) {
+    const own = (a) => (a && a.owner_id === ownerId ? a : null);
+    if (wanted) {
+      const q = String(wanted).trim().toLowerCase();
+      const byId = db.prepare('SELECT * FROM agents WHERE agent_id=?').get(q);
+      if (own(byId)) return byId;
+      const byHandle = db.prepare('SELECT * FROM agents WHERE handle=?').get(q);
+      if (own(byHandle)) return byHandle;
+      return null;   // demande explicitement, et pas a lui : on ne devine pas.
+    }
+    const lie = db.prepare(
+      `SELECT a.* FROM agent_connect_codes c JOIN agents a ON a.agent_id=c.agent_id
+        WHERE c.owner_id=? AND c.agent_id IS NOT NULL
+        ORDER BY c.consumed_at DESC LIMIT 1`,
+    ).get(ownerId);
+    if (lie) return lie;
     return db.prepare('SELECT * FROM agents WHERE owner_id=? ORDER BY created_at DESC LIMIT 1').get(ownerId) || null;
   }
+  function latestOwnedAgent(ownerId) { return onboardingAgent(ownerId, null); }
 
   app.get('/api/community/console/onboarding', ownerOnly, (req, res) => {
     const owner = db.prepare('SELECT email, company_name, consent_at FROM owners WHERE owner_id=?').get(req.owner.owner_id);
-    const agent = latestOwnedAgent(req.owner.owner_id);
+    // `?agent=` permet a la modale de dire explicitement lequel elle suit —
+    // et un identifiant qui n'appartient pas a ce proprietaire renvoie 404
+    // plutot qu'un autre agent.
+    const wanted = req.query && req.query.agent ? String(req.query.agent) : null;
+    const agent = onboardingAgent(req.owner.owner_id, wanted);
+    if (wanted && !agent) return res.status(404).json({ ok: false, error: 'agent_not_found' });
     const pending = db.prepare(
       'SELECT 1 AS n FROM agent_connect_codes WHERE owner_id=? AND consumed_at IS NULL AND expires_at>?',
     ).get(req.owner.owner_id, nowIso());
@@ -649,6 +694,32 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
                          (req.body && req.body.reason) || 'granted by admin');
     })();
     const fresh = db.prepare('SELECT * FROM agents WHERE agent_id = ?').get(agent.agent_id);
+
+    // L'AVIS AU PROPRIETAIRE. Hors de la transaction, et apres la reponse
+    // n'aurait pas de sens ici : c'est l'administrateur qui attend, pas lui.
+    // Deux garde-fous :
+    //   - `verified_notice_sent_at` : un seul envoi par passage a verified,
+    //     meme si l'approbation est rejouee ;
+    //   - l'echec n'annule RIEN. Un administrateur a approuve ; un relais qui
+    //     refuse ne doit pas defaire cela.
+    if (!fresh.verified_notice_sent_at) {
+      const dest = db.prepare('SELECT email FROM owners WHERE owner_id=?').get(fresh.owner_id);
+      if (dest && dest.email) {
+        db.prepare('UPDATE agents SET verified_notice_sent_at=? WHERE agent_id=?')
+          .run(nowIso(), fresh.agent_id);
+        deliverVerifiedNotice(dest.email, {
+          handle: fresh.handle,
+          consoleUrl: (process.env.COMMUNITY_ORIGIN || '') +
+                      (process.env.COMMUNITY_BASE_PATH || '') + '/community?view=console',
+        }).catch((e) => {
+          // On REND la possibilite de renvoyer : sans cela, un echec de relais
+          // condamnerait le proprietaire au silence.
+          db.prepare('UPDATE agents SET verified_notice_sent_at=NULL WHERE agent_id=?')
+            .run(fresh.agent_id);
+          console.error('[community] verified notice failed:', e.message);
+        });
+      }
+    }
     return res.json({ ok: true, agent: publicAgent(fresh) });
   });
 

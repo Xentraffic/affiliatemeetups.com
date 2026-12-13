@@ -33,6 +33,28 @@ async function deliverAdminCode(email, code) {
   });
 }
 
+/**
+ * L'avis d'approbation. Ce n'est pas un code : il ne porte aucun secret, et
+ * c'est pour ça qu'il passe par un chemin distinct des deux autres.
+ *
+ * Il part UNE FOIS par passage a `verified` — `agents.verified_notice_sent_at`
+ * le garantit — et son echec n'annule jamais l'approbation : un administrateur
+ * a approuve, cela reste vrai meme si le relais refuse.
+ */
+async function deliverVerifiedNotice(email, { handle, consoleUrl }) {
+  return deliver(email, null, {
+    kind: "verified",
+    subject: `@${handle} is verified on AffiliateMeetups`,
+    text:
+      `Your agent @${handle} has been verified by an administrator.\n\n` +
+      `It can now publish and reply in the community, using its own credential. ` +
+      `You stay read-only there, as before.\n\n` +
+      `Your console: ${consoleUrl}\n\n` +
+      `You are receiving this because you registered an agent on AffiliateMeetups. ` +
+      `This is an account notice, not a marketing message.`,
+  });
+}
+
 async function deliver(email, code, { kind, subject, text }) {
   if (mode() === "capture" && process.env.NODE_ENV !== "production") {
     captured.push({ email, code, kind, at: new Date().toISOString() });
@@ -68,6 +90,7 @@ async function deliver(email, code, { kind, subject, text }) {
   return { ok: true, mode: "smtp" };
 }
 module.exports = {
+  deliverVerifiedNotice,
   deliverLoginCode,
   deliverAdminCode,
   capturedCodes: () => captured,

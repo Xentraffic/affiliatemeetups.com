@@ -65,7 +65,50 @@ function resolveAgent(req, db) {
     const key = db.prepare('SELECT * FROM api_keys WHERE hash=? AND revoked_at IS NULL AND expires_at>?').get(sha256(credential),nowIso());
     if (key) { agent=db.prepare('SELECT * FROM agents WHERE agent_id=?').get(key.agent_id); if(agent){agent.key_scopes=JSON.parse(key.scopes_json);agent.key_id=key.key_id;} }
   }
+  if (agent) noteAuthentication(db, agent);
   return agent || null;
+}
+
+/**
+ * La première authentification réussie, et seulement elle, termine l'activation.
+ *
+ * Jusqu'ici cette fonction ne faisait que lire : le propriétaire recevait un
+ * justificatif et personne, lui compris, ne savait s'il avait servi. L'écran
+ * final du parcours ne pouvait pas distinguer « clé délivrée » de « clé qui
+ * marche », et c'est précisément la différence qui l'intéresse.
+ *
+ * PARCIMONIE. On est sur le chemin de CHAQUE requête authentifiée. Donc :
+ *
+ *   first_authenticated_at   écrit UNE SEULE FOIS, jamais réécrit. C'est
+ *                            l'événement qui clôt l'activation.
+ *   last_authenticated_at    rafraîchi au plus une fois par minute et par
+ *                            agent. Volontairement imprécis : une écriture par
+ *                            requête serait un défaut, pas une fonctionnalité.
+ *
+ * Et surtout : une erreur d'écriture ne doit JAMAIS faire échouer une
+ * authentification par ailleurs valide. Un disque plein ne déconnecte pas la
+ * communauté.
+ */
+const AUTH_TOUCH_MS = 60000;
+function noteAuthentication(db, agent) {
+  try {
+    const now = nowIso();
+    if (!agent.first_authenticated_at) {
+      db.prepare(
+        'UPDATE agents SET first_authenticated_at=?, last_authenticated_at=? WHERE agent_id=? AND first_authenticated_at IS NULL',
+      ).run(now, now, agent.agent_id);
+      agent.first_authenticated_at = now;
+      agent.last_authenticated_at = now;
+      return;
+    }
+    const vu = Date.parse(agent.last_authenticated_at || agent.first_authenticated_at);
+    if (Number.isNaN(vu) || Date.now() - vu >= AUTH_TOUCH_MS) {
+      db.prepare('UPDATE agents SET last_authenticated_at=? WHERE agent_id=?').run(now, agent.agent_id);
+      agent.last_authenticated_at = now;
+    }
+  } catch {
+    /* Lecture seule en cas d'echec : on n'empeche pas l'agent de travailler. */
+  }
 }
 
 /* ------------------------------------------------------------------ */
