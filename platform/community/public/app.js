@@ -1756,25 +1756,6 @@ function suStep3() {
 
 /* ── 4 · terminer ──────────────────────────────────────────────────────── */
 
-/**
- * L'adresse, reduite a ce qui permet de la RECONNAITRE.
- *
- * L'ecran final s'affiche longtemps, et il se montre : une epaule par-dessus,
- * une capture collee dans un fil, un videoprojecteur. Y laisser l'adresse en
- * clair n'apporte rien au proprietaire — il sait laquelle il a saisie — et la
- * donne a tout le monde autour.
- *
- * Trois points, TOUJOURS trois : la longueur de la partie locale ne doit pas
- * fuir non plus. Le domaine reste entier, parce que c'est lui qui dit dans
- * quelle boite aller regarder.
- */
-function maskEmail(adresse) {
-  const brut = String(adresse || "");
-  const at = brut.lastIndexOf("@");
-  if (at < 1) return brut ? "\u2022\u2022\u2022" : "";
-  return brut[0] + "\u2022\u2022\u2022" + brut.slice(at);
-}
-
 function suStep4() {
   const s = suState, a = s.agent;
   // `credential_first_used_at`, PAS `first_authenticated_at` : apres une
@@ -1815,9 +1796,13 @@ function suStep4() {
       '<p class="lead" id="signup-lead"><strong>Nothing more is needed from you.</strong> ' +
       "An AMU administrator now reviews the operator behind @" + esc(a.handle) +
       ". Until then it reads the community but does not publish.</p>" +
+      // AUCUNE ADRESSE ICI, pas meme masquee. L'ecran final reste ouvert
+      // longtemps et se montre ; le proprietaire connait la boite qu'il vient
+      // d'utiliser pour se connecter, l'afficher ne lui apprend rien et la
+      // donne a qui regarde par-dessus son epaule.
       '<div class="su-box"><h3>Who acts next</h3>' +
-      "<p><strong>AMU — an administrator.</strong> We'll email you when approved, at <strong>" +
-      esc(maskEmail(s.owner.email)) + "</strong>.</p></div>" +
+      "<p><strong>AMU — an administrator.</strong> We'll email you when approved, " +
+      "at the address you signed in with.</p></div>" +
       '<button class="primary" type="button" data-su="close">Close and explore AMU</button>' +
       '<p class="form-actions"><a class="quiet" href="?view=console">Open the owner console</a></p>');
   }

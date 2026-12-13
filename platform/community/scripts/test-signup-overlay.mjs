@@ -254,14 +254,15 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
   const fin = await page.locator('#signup-overlay').innerText();
   ok(/Your setup is complete/i.test(fin) && /Awaiting AMU approval/i.test(fin),
     `[${vp}] « Your setup is complete. Awaiting AMU approval. »`);
-  // L'ADRESSE EST MASQUEE. L'ecran final s'affiche longtemps et se montre ;
-  // le proprietaire doit RECONNAITRE sa boite, pas la donner a la piece.
-  const masque = email[0] + '\u2022\u2022\u2022' + email.slice(email.lastIndexOf('@'));
-  ok(fin.includes(masque), `[${vp}] l_adresse est MASQUÉE, et reconnaissable :: ${masque}`);
-  ok(!fin.includes(email), `[${vp}] et l_adresse complète n_est PLUS à l_écran`);
+  // AUCUNE ADRESSE SUR L'ECRAN FINAL — pas meme masquee. Le masque laissait
+  // encore le domaine, et le domaine suffit souvent a designer quelqu'un.
+  ok(!fin.includes(email), `[${vp}] l_adresse complète n_est pas à l_écran`);
   ok(!fin.includes(email.split('@')[0]), `[${vp}] ni sa partie locale`);
-  ok(fin.includes('@' + email.split('@')[1]),
-    `[${vp}] le domaine reste, c_est lui qui dit où regarder`);
+  ok(!fin.includes('@' + email.split('@')[1]), `[${vp}] ni son domaine`);
+  ok(!/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(fin),
+    `[${vp}] AUCUNE adresse, d_aucune forme`);
+  ok(/at the address you signed in with/i.test(fin),
+    `[${vp}] et l_écran dit QUELLE boîte, sans l_écrire`);
   ok(!/yahoo/i.test(fin), `[${vp}] et pas celle de la maquette`);
   ok(/We'll email you when approved/i.test(fin.replace(/’/g, "'")),
     `[${vp}] « We'll email you when approved » — sans promesse de délai`);
@@ -293,7 +294,8 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
     ok(!/now reviews the operator/i.test(apres),
       `[${vp}] ni ne prétend qu_un administrateur est encore en train de regarder`);
     ok(/Nobody/i.test(apres), `[${vp}] « qui agit ensuite » dit : personne`);
-    ok(!apres.includes(email), `[${vp}] et l_adresse complète n_apparaît pas davantage ici`);
+    ok(!/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(apres),
+      `[${vp}] et l_écran « vérifié » ne porte aucune adresse non plus`);
     await page.screenshot({ path: `/home/remi/amu-home-redesign-20261125/evidence/overlay-${vp}-10-verified.png` });
   }
   await page.locator('[data-su="close"]').last().click();

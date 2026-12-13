@@ -202,8 +202,30 @@ test('shell photos are served from site/photos and traversal is rejected', async
     assert.match(home, /photos\/gallery-2-1024\.jpg/);
     assert.doesNotMatch(home, /photos\/gallery-1\.jpg|photos\/gallery-2\.jpg/);
     assert.match(home, /photos\/amu-crowd-2\.jpg/);
-    // Et AUCUNE légende ne nomme une ville ou une année que rien ne
-    // corrobore : les deux recadrages qui le faisaient sont partis.
+    // LA PROVENANCE EST CONFIRMÉE, OU ELLE N'EST PAS ÉCRITE. Rémi a confirmé
+    // deux fiches le 13/12 : gallery-1 = Las Vegas 2025, event-2024a (servi
+    // ici par son recadrage amu-crowd-2) = Bangkok 2025. Ces deux légendes
+    // nomment donc un lieu et une année, et c'est permis parce que quelqu'un
+    // l'a affirmé — pas parce que le nom de fichier le suggérait.
+    assert.match(home, /<figcaption>Vegas 2025<\/figcaption>/);
+    assert.match(home, /<figcaption>Bangkok 2025<\/figcaption>/);
+    // gallery-2 n'a reçu AUCUNE confirmation, et n'en reçoit donc aucune ici :
+    // sa légende dit ce que l'image montre, et rien de plus. Ni ville, ni
+    // année, ni même « Affiliate Meetups » dans son texte de remplacement —
+    // ce serait affirmer l'organisateur, qui est précisément la question
+    // restée sans réponse.
+    assert.match(home, /<figcaption>Mid-conversation<\/figcaption>/);
+    // SA figure a elle, pas une fenetre de caracteres autour : les voisines
+    // portent « Vegas 2025 » et « Bangkok 2025 », et une fenetre les attrape.
+    const at = home.indexOf('gallery-2-1024.jpg');
+    const g2 = home.slice(home.lastIndexOf('<figure', at),
+                          home.indexOf('</figure>', at) + 9);
+    assert.doesNotMatch(g2, /Vegas|Bangkok|Budapest|Barcelona|Dubai|20\d\d/,
+      'gallery-2 ne doit porter ni ville ni année');
+    assert.doesNotMatch(g2, /Affiliate Meetups/,
+      "gallery-2 ne doit pas non plus affirmer l'organisateur");
+    // Les deux recadrages dont la légende n'était corroborée par rien restent
+    // hors de la page.
     assert.doesNotMatch(home, /amu-bangkok-2024-1120\.jpg|amu-budapest-2024-1120\.jpg/);
     assert.doesNotMatch(home, /<figcaption>Bangkok 2024<\/figcaption>|<figcaption>Budapest 2024<\/figcaption>/);
     assert.match(home, /The people behind the performance\./);
