@@ -527,6 +527,11 @@ function installRelease(app, db) {
     res.json({
       ok: true,
       service: 'amu-community',
+      // ⚠️ `mail_ready` dit UNIQUEMENT que le mode vaut 'smtp'. C'est une
+      // comparaison de chaîne : ni l'hôte, ni les identifiants, ni la
+      // connexion ne sont éprouvés. Pendant l'incident du 13/12 il répondait
+      // `true` alors que le code ne parvenait pas au destinataire.
+      // Ne pas le lire comme « les courriels partent ».
       mail_ready: process.env.COMMUNITY_MAIL_MODE === 'smtp',
       timestamp: nowIso(),
     }),

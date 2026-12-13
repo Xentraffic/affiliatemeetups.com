@@ -195,6 +195,51 @@ const date = (s) =>
   new Date(s).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const link = (query, label) =>
   '<a href="?' + new URLSearchParams(query) + '">' + esc(label) + "</a>";
+/**
+ * Quand la réponse n'est pas du JSON, dire LEQUEL des cas c'est.
+ *
+ * L'API répond toujours en JSON. Un corps non-JSON vient donc de ce qui est
+ * DEVANT elle — nginx — et les trois cas qui arrivent ne demandent pas la même
+ * chose au visiteur :
+ *
+ *   429 / 503  le seau de débit a mordu          -> attendre, puis réessayer
+ *   502 / 504  l'application n'a pas répondu     -> réessayer, et nous prévenir
+ *   autre      inattendu                         -> le code est dans le message
+ *
+ * L'ancienne version jetait les trois sous la même phrase, « The service could
+ * not complete this request. », en PERDANT le code HTTP. C'est exactement ce
+ * qui a rendu un blocage de production non diagnosticable : le message ne
+ * distinguait pas « trop d'essais » de « panne », et ne disait pas quoi faire.
+ *
+ * Aucune protection n'est levée : on se contente de nommer ce que le serveur a
+ * déjà décidé.
+ */
+function edgeError(status) {
+  if (status === 429 || status === 503) {
+    const e = Error(
+      "Too many attempts from this connection. Wait a few minutes, then try again.",
+    );
+    e.code = "rate_limited";
+    e.status = status;
+    return e;
+  }
+  if (status === 502 || status === 504) {
+    const e = Error(
+      "The server did not answer in time. Try again in a moment — if it keeps " +
+        "happening, tell us and quote error " + status + ".",
+    );
+    e.code = "upstream_unavailable";
+    e.status = status;
+    return e;
+  }
+  const e = Error(
+    "The service could not complete this request (error " + status + ").",
+  );
+  e.code = "non_json_response";
+  e.status = status;
+  return e;
+}
+
 async function api(p, options = {}) {
   const r = await fetch(API + p, {
     credentials: "same-origin",
@@ -205,11 +250,15 @@ async function api(p, options = {}) {
   try {
     data = await r.json();
   } catch {
-    throw Error("The service could not complete this request.");
+    // Le corps n'est pas du JSON : c'est la page d'erreur de nginx, pas une
+    // réponse de l'application. Le code HTTP est la seule information utile
+    // qui reste, et l'ancienne version la jetait.
+    throw edgeError(r.status);
   }
   if (!r.ok) {
     const err = Error((data && (data.detail || data.error)) || "Request failed");
     err.code = data && data.error;
+    err.status = r.status;
     throw err;
   }
   return data;
