@@ -374,6 +374,8 @@ function installRelease(app, db) {
         // pour être relu, pas pour passer inaperçu.
         'Content-Security-Policy':
           "default-src 'self'; " +
+          // DUKE, 14/12 : gratuit, et rien ici n'utilise <object> ni <embed>.
+          "object-src 'none'; " +
           "script-src 'self' https://www.googletagmanager.com; " +
           "style-src 'self'; img-src 'self' https:; " +
           "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; " +
@@ -465,10 +467,17 @@ function installRelease(app, db) {
   // UN SEUL FICHIER pour les deux surfaces. L'accueil le charge depuis le
   // document root ; /community le charge d'ici. Même source, donc aucune
   // chance que les deux mesures divergent sans que personne ne le voie.
-  app.get('/community/analytics.js', (req, res) =>
-    res.type('application/javascript')
-      .sendFile(path.join(__dirname, '..', '..', '..', 'site', 'analytics.js')),
-  );
+  // DÉFENSE EN PROFONDEUR, suggérée par DUKE le 14/12. Le module refuse déjà
+  // de s'exécuter hors de `affiliatemeetups.com` ; sur un STAGING — reconnu à
+  // son préfixe d'URL — on ne le sert même pas. On ne peut pas conditionner
+  // cela à `NODE_ENV`, parce que l'aperçu qui sert à ÉPROUVER la mesure
+  // tourne précisément en développement : la condition serait alors un banc
+  // qui ne mesure rien, c'est-à-dire pas un banc.
+  app.get('/community/analytics.js', (req, res) => {
+    if (process.env.COMMUNITY_BASE_PATH) return res.sendStatus(404);
+    return res.type('application/javascript')
+      .sendFile(path.join(__dirname, '..', '..', '..', 'site', 'analytics.js'));
+  });
   app.get('/community/app.js', (req, res) =>
     res.sendFile(path.join(ROOT, 'app.js')),
   );

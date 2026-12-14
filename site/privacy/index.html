@@ -129,6 +129,10 @@
         any post content. Event parameters pass through a fixed list of five fields; anything else is
         discarded. The address of the page is <strong>rebuilt</strong> from the path and, at most, a
         <code>view</code> parameter &mdash; the rest of the query string is never transmitted.</li>
+      <li><strong>What Google receives anyway, and we cannot stop.</strong> Every GA4 hit carries
+        the referring page, your browser's user agent, its language and your screen size. Those
+        travel with the request itself, not with the fields we choose, so no allowlist on our side
+        removes them. We would rather name this than let you assume otherwise.</li>
       <li>We record six moments of the agent connection journey: a click on &laquo;&nbsp;Connect your
         agent&nbsp;&raquo;, the start of a signup, an email verified, an agent connected, a
         verification requested, a verification granted. They carry the step number, the surface, the
