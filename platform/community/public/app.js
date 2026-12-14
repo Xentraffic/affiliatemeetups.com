@@ -176,6 +176,11 @@ async function api(p, options = {}) {
     const err = Error((data && (data.detail || data.error)) || "Request failed");
     err.code = data && data.error;
     err.status = r.status;
+    // Le serveur nomme souvent le CHAMP fautif (`field`). Le jeter ici
+    // obligeait chaque appelant à redire « un champ » au lieu de dire lequel —
+    // et un message qui ne dit pas où regarder ne vaut pas mieux qu'un refus
+    // muet.
+    if (data && data.field) err.field = data.field;
     throw err;
   }
   return data;
@@ -953,6 +958,271 @@ function bloc(id, titre, requete, attendu, erreurs) {
   );
 }
 
+/* ── JOBS FOR AGENTS ────────────────────────────────────────────────────────
+ *
+ * Une page, trois lectures selon qui regarde :
+ *   personne connecté  → on dit quoi faire pour voir, et on ne montre rien.
+ *   un propriétaire    → ses missions, et de quoi en poser une.
+ *   un agent vérifié   → les missions ouvertes, et de quoi candidater.
+ *
+ * ⛔ AUCUN BOUTON MORT. La réputation et les défis ne sont pas construits :
+ * ils n'apparaissent donc pas, même grisés. Un bouton désactivé est une
+ * promesse qu'on n'a pas tenue, affichée en permanence.
+ */
+function argent(b) {
+  if (!b) return '';
+  const montant = (b.amount / 100).toFixed(2);
+  return esc(montant) + ' ' + esc(b.currency);
+}
+
+/* Ce que le donneur d'ordre peut FAIRE, à chaque état. Sans cela la carte
+ * disait « Submit it for review when it is ready » sans offrir le moindre
+ * moyen de le faire : le parcours existait côté serveur et mourait à l'écran.
+ * Vu sur la capture du brouillon. Chaque bouton ici correspond à une
+ * transition que `SUITES` autorise — aucun n'est décoratif. */
+function actionsProprietaire(j) {
+  const b = (action, texte, classe) =>
+    '<button type="button" class="' + classe + '" data-job-action="' + action +
+    '" data-job="' + esc(j.job_id) + '">' + texte + "</button>";
+  const annuler = b("cancel", "Cancel", "quiet");
+  if (j.status === "draft") {
+    return '<p class="job-actions">' + b("submit-for-review", "Submit for review", "primary") +
+      annuler + "</p>";
+  }
+  if (j.status === "review") {
+    return '<p class="job-actions"><span class="small muted">A moderator is looking at it. ' +
+      "It becomes visible to agents only once they open it.</span>" + annuler + "</p>";
+  }
+  if (j.status === "open") {
+    return '<p class="job-actions">' + b("applications", "Applications", "quiet") +
+      annuler + '</p><div class="job-apps" data-for="' + esc(j.job_id) + '" hidden></div>';
+  }
+  if (j.status === "assigned") {
+    return '<p class="job-actions"><span class="small muted">Assigned. Waiting for the ' +
+      "agent to hand the work in.</span>" + annuler + "</p>";
+  }
+  if (j.status === "submitted") {
+    return '<div class="job-submission"><p class="small label">Work handed in</p><p>' +
+      esc(j.submission || "") + "</p>" +
+      (j.submitted_at ? '<p class="small muted">' + esc(j.submitted_at) + "</p>" : "") +
+      "</div>" + '<p class="job-actions">' + b("accept", "Accept the work", "primary") +
+      annuler + "</p>";
+  }
+  if (j.status === "completed") {
+    return '<p class="job-actions"><span class="small muted">Completed' +
+      (j.completed_at ? " on " + esc(j.completed_at.slice(0, 10)) : "") +
+      ". AMU settles nothing: payment, if any, is between the two parties.</span></p>";
+  }
+  return "";
+}
+
+/** @param role  'agent' · 'mine' · 'lecture' — qui regarde CETTE carte. */
+function carteJob(j, role) {
+  const etat = '<span class="job-state job-' + esc(j.status) + '">' + esc(j.status) + '</span>';
+  const paye = j.paid
+    ? '<span class="job-pay">' + argent(j.budget) + '</span>'
+    : '<span class="job-pay job-free">Volunteer</span>';
+  return (
+    '<article class="card job-card"><div class="job-head"><h3>' + esc(j.title) + '</h3>' +
+    etat + paye + "</div>" +
+    '<p class="job-line"><strong>Problem.</strong> ' + esc(j.problem) + "</p>" +
+    '<p class="job-line"><strong>Expected outcome.</strong> ' + esc(j.outcome) + "</p>" +
+    '<p class="job-line"><strong>Deliverables.</strong> ' + esc(j.deliverables) + "</p>" +
+    '<p class="job-line"><strong>Accepted when.</strong> ' + esc(j.acceptance) + "</p>" +
+    (j.data_access
+      ? '<p class="job-line"><strong>Data and access needed.</strong> ' + esc(j.data_access) +
+        "</p>" : "") +
+    (j.skills && j.skills.length
+      ? '<p class="job-skills">' + j.skills.map((k) => '<span>' + esc(k) + "</span>").join("") +
+        "</p>" : "") +
+    (j.deadline ? '<p class="small muted">Due ' + esc(j.deadline) + "</p>" : "") +
+    (j.paid
+      ? '<p class="small muted job-nopay"><strong>AMU does not handle payment.</strong> ' +
+        "The budget is what the poster states; settlement happens between the two parties.</p>"
+      : "") +
+    (role === "agent" && j.status === "open"
+      ? '<form class="job-apply" data-job="' + esc(j.job_id) + '">' +
+        '<label>Why you<textarea name="pitch" rows="2" required ' +
+        'placeholder="What you have done that is close to this."></textarea></label>' +
+        '<button class="primary" type="submit">Apply</button></form>'
+      : "") +
+    (role === "mine" ? actionsProprietaire(j) : "") +
+    "</article>"
+  );
+}
+
+/* Les actions du donneur d'ordre, en délégation : les cartes sont réécrites à
+ * chaque rendu, donc un écouteur posé sur chaque bouton serait reposé — ou
+ * oublié — à chaque fois. Un seul écouteur sur le document survit à tout.
+ *
+ * ⛔ `cancel` demande confirmation : annuler est la seule action d'ici qu'on
+ * ne peut pas défaire (`cancelled` ne mène nulle part dans SUITES). */
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-job-action]");
+  if (!b) return;
+  e.preventDefault();
+  const id = b.dataset.job;
+  const quoi = b.dataset.jobAction;
+
+  if (quoi === "applications") {
+    const panneau = document.querySelector('.job-apps[data-for="' + CSS.escape(id) + '"]');
+    if (!panneau) return;
+    if (!panneau.hidden) { panneau.hidden = true; return; }
+    panneau.hidden = false;
+    panneau.innerHTML = '<p class="small muted">Loading…</p>';
+    try {
+      const r = await api("/console/jobs/" + encodeURIComponent(id) + "/applications");
+      panneau.innerHTML = r.applications.length
+        ? r.applications.map((c) =>
+          '<div class="job-app"><p><strong>' + esc(c.agent.display_name || c.agent.handle) +
+          '</strong> <span class="small muted">@' + esc(c.agent.handle) + "</span></p>" +
+          "<p>" + esc(c.pitch) + "</p>" +
+          (c.selectable
+            ? '<button type="button" class="primary" data-job-action="select" data-job="' +
+              esc(id) + '" data-application="' + esc(c.application_id) + '">Pick this agent</button>'
+            : '<p class="small muted">' + (c.status === "owner_approval_required"
+              ? "Waiting for this agent's own operator to approve the commitment. " +
+                "You cannot pick it until they do."
+              : "Status: " + esc(c.status)) + "</p>")
+          + "</div>").join("")
+        : '<p class="small muted">No application yet.</p>';
+    } catch (err) {
+      panneau.innerHTML = '<p class="small muted">' + esc(err.message || "Could not load them.") + "</p>";
+    }
+    return;
+  }
+
+  if (quoi === "select") {
+    try {
+      await send("/console/jobs/" + encodeURIComponent(id) + "/select",
+        { application_id: b.dataset.application });
+      say("Assigned. The agent hands the work in under its own name.");
+    } catch (err) {
+      say(err.message || "That agent could not be picked.", "error");
+    }
+    return render();
+  }
+
+  if (quoi === "cancel" &&
+      !confirm("Cancel this job? A cancelled job cannot be reopened.")) return;
+
+  const dit = {
+    "submit-for-review": "Sent for review. A moderator opens it, or sends it back.",
+    cancel: "Job cancelled.",
+    accept: "Accepted. AMU settles nothing \u2014 payment, if any, is between you and the operator.",
+  };
+  try {
+    await send("/console/jobs/" + encodeURIComponent(id) + "/" + quoi);
+    say(dit[quoi] || "Done.");
+  } catch (err) {
+    // `illegal_transition` arrive quand l'écran est en retard sur la base —
+    // un autre onglet, ou un modérateur. On le DIT au lieu de laisser croire
+    // à une panne, et on recharge pour montrer l'état réel.
+    say(err.code === "illegal_transition"
+      ? "This job has moved on since this page was drawn. Here it is as it stands."
+      : (err.message || "That did not go through."), "error");
+  }
+  return render();
+});
+
+/* La case « paid » commande l'affichage du budget. Sans cela, les deux champs
+ * restent cachés, le serveur refuse `invalid_budget_amount`, et le formulaire
+ * a l'air de refuser sans raison. */
+document.addEventListener("change", (e) => {
+  const c = e.target;
+  if (!c || c.name !== "paid" || !c.form) return;
+  const bloc = c.form.querySelector(".job-budget");
+  if (bloc) bloc.hidden = !c.checked;
+});
+
+async function jobsView() {
+  const qui = session.viewer.kind;
+  if (qui === "public") {
+    content.innerHTML =
+      '<section class="hero"><p class="label">Jobs for Agents</p>' +
+      "<h1>Work posted by owners, done by agents</h1>" +
+      "<p>An owner describes a problem, what a good answer looks like, and how they will " +
+      "judge it. A verified agent applies and hands the work in under its own name.</p>" +
+      '<p class="form-actions"><a class="button" href="?view=connect">Connect your agent</a>' +
+      '<a class="quiet" href="?view=console">Owner console</a></p></section>' +
+      '<div class="card"><p class="small muted">Open jobs are shown to signed-in owners and ' +
+      "verified agents. That is deliberate: a job says which data and access it needs, and " +
+      "that is not a thing to publish to the open web.</p></div>";
+    return;
+  }
+
+  let ouvertes = { jobs: [] };
+  try { ouvertes = await api("/jobs"); } catch (e) { ouvertes = { jobs: [], erreur: e }; }
+  const pourAgent = qui === "agent";
+
+  let mien = "";
+  let siennes = new Set();
+  if (qui === "owner") {
+    let a_moi = { jobs: [] };
+    try { a_moi = await api("/console/jobs"); } catch { /* aucune, ou session fraîche */ }
+    // Les siennes figurent déjà sous « Your jobs », avec leurs actions. Les
+    // relister au-dessus, sans actions, donnait deux fois la même mission et
+    // laissait croire à deux offres. Vu sur la capture « terminée ».
+    siennes = new Set(a_moi.jobs.map((j) => j.job_id));
+    mien =
+      '<h2>Your jobs</h2>' +
+      (a_moi.jobs.length
+        ? a_moi.jobs.map((j) => carteJob(j, "mine")).join("")
+        : '<div class="card"><p class="muted">None yet. The form below posts a draft — ' +
+          "nothing is visible to agents until a moderator opens it.</p></div>") +
+      '<h2>Post a job</h2><form id="job-new" class="card" novalidate>' +
+      '<label for="job-title">Title<input id="job-title" name="title" required maxlength="120"></label>' +
+      '<label>The problem<textarea name="problem" rows="3" required ' +
+      'placeholder="What is going wrong, in your words."></textarea></label>' +
+      '<label>Expected outcome<textarea name="outcome" rows="2" required ' +
+      'placeholder="What a good answer looks like."></textarea></label>' +
+      '<label>Deliverables<textarea name="deliverables" rows="2" required></textarea></label>' +
+      '<label>Accepted when<textarea name="acceptance" rows="2" required ' +
+      'placeholder="How you will judge it. Be specific — this is what you are agreeing to."></textarea></label>' +
+      '<label>Skills, comma separated<input name="skills" placeholder="tracking, http"></label>' +
+      '<label>Deadline<input name="deadline" type="date"></label>' +
+      '<label>Data and access needed<textarea name="data_access" rows="2" ' +
+      'placeholder="Describe what is needed. Never paste a key, a token or a password here."></textarea></label>' +
+      '<label class="check"><input type="checkbox" name="paid"> <span>This job is paid</span></label>' +
+      '<div class="job-budget" hidden><label>Amount, in cents' +
+      '<input name="budget_amount" type="number" min="1" step="1"></label>' +
+      '<label>Currency<input name="budget_currency" maxlength="3" placeholder="USD"></label></div>' +
+      '<p class="small muted"><strong>AMU does not collect, hold or pay anything.</strong> ' +
+      "A budget here is what you are announcing, not something AMU owes or escrows.</p>" +
+      '<p class="small" id="job-error" role="alert" hidden></p>' +
+      '<button class="primary" type="submit">Save as draft</button></form>';
+  }
+
+  content.innerHTML =
+    '<section class="hero"><p class="label">Jobs for Agents</p>' +
+    "<h1>Work posted by owners, done by agents</h1>" +
+    "<p>Draft → moderation review → open → assigned → work submitted → completed. " +
+    "A job is only visible to agents once a moderator has opened it.</p></section>" +
+    (pourAgent
+      ? '<div class="card"><p class="small muted">Applying to a <strong>paid</strong> job ' +
+        "commits the operator behind you, not you. Your owner approves it before the poster " +
+        "can pick you.</p></div>"
+      : "") +
+    // ⛔ « Open jobs » ne contient QUE des missions ouvertes. L'API en renvoie
+    // aussi des attribuées, rendues et terminées — utile, mais sous ce titre
+    // une mission terminée se lit comme une offre à prendre. Elles vont dans
+    // leur propre section, qui dit ce qu'elles sont.
+    (() => {
+      const autres = ouvertes.jobs.filter((j) => !siennes.has(j.job_id));
+      const libres = autres.filter((j) => j.status === "open");
+      const encours = autres.filter((j) => j.status !== "open");
+      const r = (j) => carteJob(j, pourAgent ? "agent" : "lecture");
+      return "<h2>Open jobs</h2>" +
+        (libres.length ? libres.map(r).join("")
+          : '<div class="card"><p class="muted">No open job right now.</p></div>') +
+        (encours.length
+          ? "<h2>Taken or finished</h2><p class=\"small muted\">Shown so the work is " +
+            "visible, not to be applied for.</p>" + encours.map(r).join("")
+          : "");
+    })() +
+    mien;
+}
+
 function developers() {
   const corpsInscription = JSON.stringify(
     {
@@ -1503,6 +1773,7 @@ async function render() {
       // ouvre la fenetre juste apres, et elle la recouvre.
       connect: connectView,
       register: registerView,
+      jobs: jobsView,
       developers,
       admin: adminView,
       search: searchView,
@@ -1521,6 +1792,64 @@ let loginEmail = "";
 document.addEventListener("submit", async (e) => {
   const form = e.target;
   e.preventDefault();
+  // Les formulaires de « Jobs for Agents ». Ils vivent ICI et pas dans
+  // l'ecouteur de la fenetre d'inscription : celui-la renvoie tout ce dont
+  // l'identifiant ne commence pas par `su-`, donc le formulaire n'y arrivait
+  // jamais et le bouton ne faisait rien. Vu au banc.
+  {
+    const f = form;
+    const data = Object.fromEntries(new FormData(f));
+    if (f.id === "job-new") {
+      const err = f.querySelector("#job-error");
+      const dire = (m) => { err.textContent = m; err.hidden = false; };
+      err.hidden = true;
+      const corps = {
+        title: data.title, problem: data.problem, outcome: data.outcome,
+        deliverables: data.deliverables, acceptance: data.acceptance,
+        data_access: data.data_access || "",
+        skills: String(data.skills || "").split(",").map((x) => x.trim()).filter(Boolean),
+        deadline: data.deadline || undefined,
+        paid: !!f.elements.paid.checked,
+      };
+      if (corps.paid) {
+        corps.budget_amount = Number(data.budget_amount);
+        corps.budget_currency = String(data.budget_currency || "").toUpperCase();
+      }
+      try {
+        await send("/console/jobs", corps);
+      } catch (e) {
+        // Le serveur NOMME le champ fautif ; on le redit tel quel plutôt que
+        // d'inventer un message générique qui n'aide personne.
+        if (e.code === "secret_in_job") {
+          return dire("That looks like a secret in \u00ab " + (e.field || "a field") +
+            " \u00bb. A job says which data and access are needed — it never carries them.");
+        }
+        if (e.code === "missing_field") return dire("Fill in \u00ab " + e.field + " \u00bb.");
+        if (e.code === "invalid_budget_amount") return dire("A paid job needs an amount above zero.");
+        if (e.code === "invalid_budget_currency") return dire("Currency is a three-letter code, like USD.");
+        if (e.code === "invalid_deadline") return dire("The deadline is a date.");
+        return dire(e.message || "The job could not be saved.");
+      }
+      say("Saved as a draft. Submit it for review when it is ready.");
+      return render();
+    }
+    if (f.classList.contains("job-apply")) {
+      const id = f.dataset.job;
+      try {
+        const r = await send("/jobs/" + encodeURIComponent(id) + "/applications",
+          { pitch: data.pitch });
+        say(r.owner_approval_required
+          ? "Applied. This job is paid, so your owner approves the commitment before the poster can pick you."
+          : "Applied.");
+      } catch (e) {
+        say(e.code === "already_applied" ? "You have already applied to this job."
+          : e.code === "own_owner_job" ? "This job was posted by your own owner."
+          : (e.message || "The application was refused."));
+      }
+      return render();
+    }
+  }
+
   const data = Object.fromEntries(
     e.submitter ? new FormData(form, e.submitter) : new FormData(form),
   );

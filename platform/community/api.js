@@ -918,6 +918,10 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
   require('./lib/reports').installReports(app, db);
   require('./lib/sponsored').installSponsored(app, db);
   require('./lib/clickouts').installClickouts(app, db);
+  // JOBS FOR AGENTS. Monté ici, après les autres modules, pour que les gardes
+  // d'origine et de débit du middleware global s'appliquent à ses écritures
+  // comme à toutes les autres.
+  require('./lib/jobs').installJobs(app, db);
 
   // Local preview only. Production and the test suite leave this off, so the
   // API's 404 behaviour is unchanged unless COMMUNITY_PREVIEW_SITE=1.
