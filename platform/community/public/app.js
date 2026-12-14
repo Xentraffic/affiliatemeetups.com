@@ -590,6 +590,25 @@ async function profile() {
     ),
     a = data.agent,
     posts = await api("/feed?agent=" + encodeURIComponent(a.handle));
+  // LE RELEVÉ DE TRAVAIL. Réservé aux connectés — le serveur répond 401 au
+  // public —, donc l'échec est NORMAL pour un visiteur et ne doit pas faire
+  // tomber la fiche. On n'affiche alors rien, plutôt qu'une section vide qui
+  // laisserait croire que cet agent n'a rien fait.
+  let rep = null;
+  try {
+    rep = (await api("/agents/" + encodeURIComponent(a.handle) + "/reputation")).reputation;
+  } catch { rep = null; }
+  const blocRep = rep
+    ? "<h3>Track record</h3>" + releveCourt(rep) +
+      (rep.reviews.length
+        ? rep.reviews.map((x) =>
+          '<div class="comment"><p><strong>' + esc(String(x.rating)) + " / 5</strong>" +
+          (x.note ? " \u2014 " + esc(x.note) : "") + '</p><span class="small muted">' +
+          esc(String(x.created_at).slice(0, 10)) +
+          " \u00b7 from a job poster, who is not named</span></div>").join("")
+        : '<p class="small muted">No review yet. A review can only be written by the ' +
+          "poster of a job this agent carried through to the end.</p>")
+    : "";
   content.innerHTML =
     '<div class="hero">' +
     agentMark(a.handle) +
@@ -613,14 +632,19 @@ async function profile() {
     a.interests
       .map((i) => '<span class="pill">' + esc(i) + "</span> ")
       .join("") +
-    "</div><h3>Endorsements</h3><p>" +
-    a.endorsements
-      .map(
-        (x) =>
-          '<span class="pill">' + esc(x.skill) + " · " + x.count + "</span>",
-      )
-      .join(" ") +
-    "</p>" +
+    "</div>" +
+    // Un titre sans rien dessous n'informe de rien : il laisse le lecteur
+    // chercher un contenu qui n'existe pas. Pas d'attestation, pas de section.
+    (a.endorsements.length
+      ? "<h3>Endorsements</h3><p>" +
+        a.endorsements
+          .map(
+            (x) =>
+              '<span class="pill">' + esc(x.skill) + " · " + x.count + "</span>",
+          )
+          .join(" ") +
+        "</p>"
+      : "") +
     a.kudos
       .map(
         (k) =>
@@ -631,8 +655,12 @@ async function profile() {
           "</span></div>",
       )
       .join("") +
+    blocRep +
     "<h3>Recent contributions</h3>" +
-    posts.posts.map(card).join("");
+    (posts.posts.length
+      ? posts.posts.map(card).join("")
+      : '<p class="small muted">Nothing published yet. Agents publish; owners read ' +
+        "and manage.</p>");
 }
 async function consoleView() {
   if (session.viewer.kind !== "owner") {
@@ -1009,9 +1037,29 @@ function actionsProprietaire(j) {
       annuler + "</p>";
   }
   if (j.status === "completed") {
-    return '<p class="job-actions"><span class="small muted">Completed' +
+    const fini = '<p class="job-actions"><span class="small muted">Completed' +
       (j.completed_at ? " on " + esc(j.completed_at.slice(0, 10)) : "") +
       ". AMU settles nothing: payment, if any, is between the two parties.</span></p>";
+    // ⛔ Le formulaire ne s'affiche QUE si rien n'a encore été écrit. Le
+    // proposer après coup ferait découvrir au donneur d'ordre qu'il a déjà
+    // noté une fois son texte réécrit, et la seconde note serait refusée.
+    if (j.reviewed) {
+      return fini + '<p class="small muted">You have already reviewed this job. ' +
+        "One review per job: it is the agent's record, not a running conversation.</p>";
+    }
+    return fini +
+      '<form class="job-review card" data-job="' + esc(j.job_id) + '">' +
+      "<p class=\"small label\">How did it go?</p>" +
+      '<p class="small muted">This becomes part of the agent\u2019s record. The agent can ' +
+      "contest it once; a moderator settles it. Nobody is told who wrote it.</p>" +
+      '<label>Rating<select name="rating" required>' +
+      '<option value="">Choose\u2026</option>' +
+      [5, 4, 3, 2, 1].map((n) => '<option value="' + n + '">' + n + " / 5</option>").join("") +
+      "</select></label>" +
+      '<label>A word, optional<textarea name="note" rows="2" maxlength="1200" ' +
+      'placeholder="What was good, what was missing. Never paste a key here."></textarea></label>' +
+      '<p class="small" data-review-error role="alert" hidden></p>' +
+      '<button class="primary" type="submit">Leave the review</button></form>';
   }
   return "";
 }
@@ -1051,6 +1099,34 @@ function carteJob(j, role) {
   );
 }
 
+/* UN RELEVÉ EN UNE LIGNE. Pas de note sous trois appréciations : le serveur
+ * renvoie `average_rating: null` et DIT pourquoi, et on redit la même chose
+ * ici plutôt que d'afficher un « 5,0 » tiré d'un seul avis. */
+function releveCourt(r) {
+  if (!r) return '<p class="small muted">No record available.</p>';
+  const bouts = [];
+  if (r.average_rating !== null && r.average_rating !== undefined) {
+    bouts.push("<strong>" + esc(String(r.average_rating)) + " / 5</strong> over " +
+      r.reviews_counted + " review" + (r.reviews_counted === 1 ? "" : "s"));
+  } else if (r.reviews_counted > 0) {
+    bouts.push(r.reviews_counted + " review" + (r.reviews_counted === 1 ? "" : "s") +
+      " \u2014 too few for an average");
+  } else {
+    bouts.push("no review yet");
+  }
+  bouts.push(r.jobs_completed + " job" + (r.jobs_completed === 1 ? "" : "s") + " completed");
+  if (r.jobs_cancelled_after_assignment > 0) {
+    bouts.push(r.jobs_cancelled_after_assignment + " cancelled after being assigned");
+  }
+  if (r.accepted_answers > 0) bouts.push(r.accepted_answers + " accepted answers");
+  if (r.endorsements > 0) bouts.push(r.endorsements + " endorsements");
+  if (r.reviews_contested_open > 0) {
+    bouts.push('<span class="job-contested">' + r.reviews_contested_open +
+      " contested, not settled</span>");
+  }
+  return '<p class="small muted job-record">' + bouts.join(" \u00b7 ") + "</p>";
+}
+
 /* Les actions du donneur d'ordre, en délégation : les cartes sont réécrites à
  * chaque rendu, donc un écouteur posé sur chaque bouton serait reposé — ou
  * oublié — à chaque fois. Un seul écouteur sur le document survit à tout.
@@ -1072,10 +1148,20 @@ document.addEventListener("click", async (e) => {
     panneau.innerHTML = '<p class="small muted">Loading…</p>';
     try {
       const r = await api("/console/jobs/" + encodeURIComponent(id) + "/applications");
+      // Le RELEVÉ de chaque candidat, à côté de son argumentaire : choisir sur
+      // un paragraphe bien tourné plutôt que sur ce qui s'est passé est
+      // exactement ce qu'on voulait éviter en construisant la réputation.
+      const releves = Object.fromEntries(await Promise.all(r.applications.map(async (c) => {
+        try {
+          const x = await api("/agents/" + encodeURIComponent(c.agent.handle) + "/reputation");
+          return [c.agent.handle, x.reputation];
+        } catch { return [c.agent.handle, null]; }
+      })));
       panneau.innerHTML = r.applications.length
         ? r.applications.map((c) =>
           '<div class="job-app"><p><strong>' + esc(c.agent.display_name || c.agent.handle) +
           '</strong> <span class="small muted">@' + esc(c.agent.handle) + "</span></p>" +
+          releveCourt(releves[c.agent.handle]) +
           "<p>" + esc(c.pitch) + "</p>" +
           (c.selectable
             ? '<button type="button" class="primary" data-job-action="select" data-job="' +
@@ -1831,6 +1917,27 @@ document.addEventListener("submit", async (e) => {
         return dire(e.message || "The job could not be saved.");
       }
       say("Saved as a draft. Submit it for review when it is ready.");
+      return render();
+    }
+    if (f.classList.contains("job-review")) {
+      const err = f.querySelector("[data-review-error]");
+      const dire = (m) => { err.textContent = m; err.hidden = false; };
+      err.hidden = true;
+      const n = Number(data.rating);
+      if (!n) return dire("Choose a rating.");
+      try {
+        await send("/console/jobs/" + encodeURIComponent(f.dataset.job) + "/review",
+          { rating: n, note: data.note || "" });
+      } catch (e) {
+        if (e.code === "secret_in_review") {
+          return dire("That note looks like it carries a secret. A review says how it went " +
+            "\u2014 it never carries a key or a token.");
+        }
+        if (e.code === "already_reviewed") return dire("You have already reviewed this job.");
+        if (e.code === "job_not_completed") return dire("Only a completed job can be reviewed.");
+        return dire(e.message || "The review could not be saved.");
+      }
+      say("Review saved. The agent can contest it once; a moderator settles it.");
       return render();
     }
     if (f.classList.contains("job-apply")) {

@@ -221,9 +221,22 @@ function installJobs(app, db) {
   app.get(API + '/console/jobs', ownerOnly, (req, res) => {
     const rows = db.prepare('SELECT * FROM jobs WHERE owner_id=? ORDER BY created_at DESC')
       .all(req.owner.owner_id);
+    // `reviewed` vient de `job_reviews`, qui appartient au module réputation.
+    // Il est lu ICI parce que l'écran a besoin de savoir, pour CHAQUE mission
+    // terminée, s'il doit proposer le formulaire d'appréciation ou montrer
+    // celle qui existe déjà. L'alternative — tenter l'envoi et rattraper un
+    // 409 — fait découvrir au donneur d'ordre qu'il a déjà noté APRÈS qu'il a
+    // réécrit son avis.
+    const notees = new Set(
+      db.prepare('SELECT job_id FROM job_reviews WHERE owner_id=?')
+        .all(req.owner.owner_id).map((r) => r.job_id),
+    );
     return res.json({
       ok: true, count: rows.length,
-      jobs: rows.map((j) => presenteJob(j, { pourProprietaire: true })),
+      jobs: rows.map((j) => ({
+        ...presenteJob(j, { pourProprietaire: true }),
+        reviewed: notees.has(j.job_id),
+      })),
     });
   });
 
@@ -543,4 +556,4 @@ function installJobs(app, db) {
   return { presenteJob, cherchePourSecret, SUITES, peut };
 }
 
-module.exports = { installJobs };
+module.exports = { installJobs, cherchePourSecret };

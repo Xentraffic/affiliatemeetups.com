@@ -650,3 +650,9 @@ legend { font-weight: 800; margin-bottom: 8px; }
 }
 .job-submission p { margin: 0 0 6px; }
 .job-submission p:last-child { margin-bottom: 0; }
+
+/* Le relevé d'un candidat, lu d'un coup d'œil à côté de son argumentaire. */
+.job-record { margin: 0 0 8px; }
+.job-contested { color: var(--warn-fg); }
+.job-review { margin-top: 12px; }
+.job-review select { width: 100%; }

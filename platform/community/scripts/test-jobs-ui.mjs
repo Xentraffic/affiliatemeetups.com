@@ -84,15 +84,18 @@ async function boutonsIllisibles(page) {
       const [r, g, b] = m.map(Number);
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
-    return [...document.querySelectorAll('#content button')].filter((el) => {
-      if (!el.textContent.trim() && !el.getAttribute('aria-label')) return true;
+    return [...document.querySelectorAll('#content button, #content select')].filter((el) => {
+      // Un `select` n'a pas de texte propre : son étiquette, ce sont ses
+      // options. On ne juge donc que le contraste pour lui.
+      if (el.tagName === 'BUTTON' && !el.textContent.trim() && !el.getAttribute('aria-label')) return true;
       const s = getComputedStyle(el);
       const a = lum(s.color);
       let fond = s.backgroundColor, n = el.parentElement;
       while (lum(fond) === null && n) { fond = getComputedStyle(n).backgroundColor; n = n.parentElement; }
       const b = lum(fond);
       return a !== null && b !== null && Math.abs(a - b) < 40;
-    }).map((el) => (el.textContent.trim() || '(sans étiquette)') + ' .' + el.className);
+    }).map((el) => el.tagName.toLowerCase() + ' ' +
+      (el.textContent.trim().slice(0, 30) || '(sans étiquette)') + ' .' + el.className);
   });
 }
 
@@ -121,7 +124,7 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
     if (m.type() !== 'error') return;
     const l = m.location();
     const t = m.text();
-    if (/status of 400/.test(t) && /\/jobs(\?|$)/.test(l.url || '')) { refus++; return; }
+    if (/status of 400/.test(t) && /\/(jobs|review)(\?|$)/.test(l.url || '')) { refus++; return; }
     erreurs.push(t.slice(0, 90) + ' @ ' + (l.url || '').split('/').pop() + ':' + l.lineNumber);
   });
   const shot = (n) => page.screenshot({ path: `${OUT}/jobs-${vp}-${n}.png`, fullPage: true });
@@ -269,6 +272,61 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
     `[${vp}] et on redit qu_AMU ne règle rien`);
   await shot('6-terminee');
 
+  /* ── 5 bis · la réputation : on note, l'agent conteste, on tranche ── */
+  const avis = page.locator(`.job-review[data-job="${id}"]`);
+  ok(await avis.count() === 1, `[${vp}] une mission terminée propose une appréciation`);
+
+  // ⛔ UN SECRET DANS LE MOT est refusé, ici comme dans une mission.
+  await avis.locator('select[name=rating]').selectOption('4');
+  await avis.locator('[name=note]').fill('Good, but use sk-abcdefghijklmnopqrstuvwx next time.');
+  await avis.locator('button[type=submit]').click();
+  await page.waitForTimeout(900);
+  const errAvis = page.locator('[data-review-error]');
+  ok(await errAvis.isVisible(), `[${vp}] un secret dans l_appréciation est REFUSÉ`);
+
+  await avis.locator('[name=note]').fill('Clear write-up, reproducible from the steps.');
+  await avis.locator('button[type=submit]').click();
+  await page.waitForTimeout(1200);
+  const apresAvis = await page.locator('#content').innerText();
+  ok(/already reviewed/i.test(apresAvis),
+    `[${vp}] une seconde appréciation n_est PAS proposée`);
+  ok(await page.locator(`.job-review[data-job="${id}"]`).count() === 0,
+    `[${vp}] et le formulaire a disparu`);
+  await shot('7-appreciation');
+
+  // Le relevé de l'agent : UNE appréciation, donc AUCUNE moyenne.
+  const rep = await call('GET', `/api/community/agents/${reg.body.agent.handle}/reputation`,
+    { auth: `Bearer ${claim.body.activation_credential}` });
+  ok(rep.status === 200, `[${vp}] le relevé se lit :: ${rep.status}`);
+  ok(rep.body.reputation.average_rating === null,
+    `[${vp}] AUCUNE moyenne sur un seul avis :: ${rep.body.reputation.average_rating}`);
+  ok(rep.body.reputation.average_withheld.reason === 'too_few_reviews',
+    `[${vp}] et le relevé DIT pourquoi`);
+  ok(!JSON.stringify(rep.body).includes(emailDonneur),
+    `[${vp}] le relevé ne nomme PAS qui a noté`);
+
+  // La fiche de l'agent porte le relevé, pour un lecteur connecté.
+  await page.goto(`${BASE}/community?view=profile&agent=${reg.body.agent.handle}`,
+    { waitUntil: 'networkidle' });
+  await page.waitForTimeout(700);
+  const fiche = await page.locator('#content').innerText();
+  ok(/track record/i.test(fiche), `[${vp}] la fiche porte le relevé de travail`);
+  ok(/too few for an average/i.test(fiche),
+    `[${vp}] et elle redit qu_un seul avis ne fait pas une moyenne`);
+  ok(/who is not named/i.test(fiche), `[${vp}] l_auteur de l_appréciation reste anonyme`);
+  ok(!fiche.includes('@xentraffic.com'), `[${vp}] aucune adresse sur la fiche`);
+  // Un titre sans contenu dessous est un cul-de-sac pour le lecteur.
+  const vides = await page.evaluate(() => [...document.querySelectorAll('#content h3')]
+    .filter((h) => {
+      const n = h.nextElementSibling;
+      return !n || (n.tagName === 'H3') || !n.textContent.trim();
+    }).map((h) => h.textContent.trim()));
+  ok(vides.length === 0, `[${vp}] aucun titre vide sur la fiche :: ${JSON.stringify(vides)}`);
+  ok((await boutonsIllisibles(page)).length === 0, `[${vp}] fiche : tout reste lisible`);
+  await shot('8-releve');
+  await page.goto(`${BASE}/community?view=jobs`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(600);
+
   /* ── 6 · ce qui N'EST PAS construit ne s'affiche PAS ──────────────── */
   const tout = await page.locator('#content').innerText();
   for (const absent of ['Reputation', 'Challenges', 'Coming soon', 'Rate this', 'Leaderboard']) {
@@ -308,7 +366,10 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
     document.documentElement.scrollWidth - document.documentElement.clientWidth);
   ok(debord <= 0, `[${vp}] pas de débordement horizontal :: ${debord}px`);
   ok(erreurs.length === 0, `[${vp}] aucune erreur console :: ${JSON.stringify(erreurs)}`);
-  ok(refus === 1, `[${vp}] le refus de secret a bien eu lieu, une fois :: ${refus}`);
+  // DEUX refus provoqués par ce banc : le secret dans la mission, et le
+  // secret dans l'appréciation. On exige les deux — un filtre qui se contente
+  // d'ignorer finit par cacher une vraie panne.
+  ok(refus === 2, `[${vp}] les DEUX refus de secret ont eu lieu :: ${refus}`);
   await ctx.close();
 }
 

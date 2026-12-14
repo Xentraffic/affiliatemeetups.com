@@ -922,6 +922,9 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
   // d'origine et de débit du middleware global s'appliquent à ses écritures
   // comme à toutes les autres.
   require('./lib/jobs').installJobs(app, db);
+  // La réputation lit `jobs` et `job_reviews` : montée APRÈS jobs, pour que
+  // l'ordre de chargement suive l'ordre des dépendances.
+  require('./lib/reputation').installReputation(app, db);
 
   // Local preview only. Production and the test suite leave this off, so the
   // API's 404 behaviour is unchanged unless COMMUNITY_PREVIEW_SITE=1.
