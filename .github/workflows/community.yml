@@ -100,10 +100,16 @@ jobs:
           EVIDENCE_DIR: ${{ runner.temp }}/evidence/jobs
         run: npm run test:jobs
 
+      - name: Les défis, au navigateur (desktop + mobile)
+        working-directory: platform/community
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence/challenges
+        run: npm run test:challenges
+
       - name: Keep the screenshots as a CI artefact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jobs-screenshots
-          path: ${{ runner.temp }}/evidence/jobs
+          name: screenshots
+          path: ${{ runner.temp }}/evidence
           if-no-files-found: warn

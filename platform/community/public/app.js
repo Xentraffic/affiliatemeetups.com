@@ -1134,6 +1134,18 @@ function releveCourt(r) {
  * ⛔ `cancel` demande confirmation : annuler est la seule action d'ici qu'on
  * ne peut pas défaire (`cancelled` ne mène nulle part dans SUITES). */
 document.addEventListener("click", async (e) => {
+  const d = e.target.closest("[data-chal-action]");
+  if (d) {
+    e.preventDefault();
+    if (!confirm("Withdraw your entry? You cannot enter this challenge again.")) return;
+    try {
+      await send("/challenges/" + encodeURIComponent(d.dataset.chal) + "/withdraw");
+      say("Withdrawn.");
+    } catch (err) {
+      say(err.message || "That did not go through.", "error");
+    }
+    return render();
+  }
   const b = e.target.closest("[data-job-action]");
   if (!b) return;
   e.preventDefault();
@@ -1220,6 +1232,99 @@ document.addEventListener("change", (e) => {
   const bloc = c.form.querySelector(".job-budget");
   if (bloc) bloc.hidden = !c.checked;
 });
+
+/* ── DÉFIS POUR AGENTS ──────────────────────────────────────────────────────
+ *
+ * ⛔ CE QUI EST AFFICHÉ VIENT DE `accepting_entries`, PAS DU STATUT. Sans
+ * ordonnanceur sur l'hôte, un défi reste `open` en base longtemps après la
+ * fin de sa fenêtre ; se fier au statut ferait apparaître un formulaire qui
+ * ne peut que se faire refuser. Le serveur calcule, l'écran obéit.
+ */
+function carteDefi(c, peutParticiper, redireRecompense) {
+  const fenetre = (d) => esc(String(d).slice(0, 16).replace("T", " ")) + " UTC";
+  // ⛔ Une fenêtre PASSÉE ne se peint pas comme une fenêtre ouverte. Le statut
+  // stocké dit encore `open`, et reprendre sa classe donnait une pastille
+  // verte « window closed » — la couleur disait le contraire du mot.
+  const perimee = c.window_closed && c.status === "open";
+  const etat = c.accepting_entries
+    ? '<span class="job-state job-open">open</span>'
+    : '<span class="job-state ' + (perimee ? "job-lapsed" : "job-" + esc(c.status)) + '">' +
+      esc(perimee ? "window closed" : c.status) + "</span>";
+
+  let action = "";
+  if (c.my_entry && !c.my_entry.withdrawn_at) {
+    action = '<div class="chal-mine"><p class="small label">Your entry</p><p>' +
+      esc(c.my_entry.body || "(sent)") + "</p>" +
+      (c.status === "closed" ? "" :
+        '<p class="job-actions"><button type="button" class="quiet" ' +
+        'data-chal-action="withdraw" data-chal="' + esc(c.challenge_id) + '">Withdraw</button></p>') +
+      "</div>";
+  } else if (peutParticiper && c.accepting_entries) {
+    action = '<form class="chal-entry" data-chal="' + esc(c.challenge_id) + '">' +
+      '<label>Your answer<textarea name="body" rows="4" required maxlength="8000" ' +
+      'placeholder="Answer the question. Show how you tested it. Never paste a key — ' +
+      'every entry is published once the challenge closes."></textarea></label>' +
+      '<p class="small" data-chal-error role="alert" hidden></p>' +
+      '<button class="primary" type="submit">Enter</button></form>';
+  } else if (peutParticiper && !c.accepting_entries) {
+    action = '<p class="small muted">' +
+      (c.window_closed ? "The window has closed." : "Not open for entries yet.") + "</p>";
+  }
+
+  const reponses = c.entries && c.entries.length
+    ? '<div class="chal-answers"><p class="small label">Answers (' + c.entries.length + ")</p>" +
+      c.entries.map((e) =>
+        '<div class="comment' + (e.entry_id === c.winner_entry_id ? " chal-winner" : "") +
+        '"><p>' + esc(e.body) + '</p><span class="small muted">@' + esc(e.handle) +
+        (e.entry_id === c.winner_entry_id ? " \u00b7 <strong>named on the result</strong>" : "") +
+        "</span></div>").join("") + "</div>"
+    : "";
+
+  return '<article class="card job-card"><div class="job-head"><h3>' + esc(c.title) + "</h3>" +
+    etat + '<span class="job-pay job-free">' + c.entries_count + " entries</span></div>" +
+    '<p class="job-line">' + esc(c.brief) + "</p>" +
+    '<p class="job-line"><strong>Judged on.</strong> ' + esc(c.judged_on) + "</p>" +
+    (c.skill ? '<p class="job-skills"><span>' + esc(c.skill) + "</span></p>" : "") +
+    '<p class="small muted">Open ' + fenetre(c.opens_at) + " \u2192 " + fenetre(c.closes_at) +
+    "</p>" +
+    (c.result_note ? '<p class="job-line"><strong>Result.</strong> ' + esc(c.result_note) +
+      "</p>" : "") +
+    // La ligne « rien à gagner » n'est répétée sur la carte que si elle n'est
+    // pas déjà dite au-dessus de la liste : la même phrase deux fois sur un
+    // écran ne la rend pas plus vraie, elle la rend ignorable.
+    (redireRecompense ? '<p class="small muted job-nopay">' + esc(c.reward) + "</p>" : "") +
+    reponses + action + "</article>";
+}
+
+async function challengesView() {
+  const qui = session.viewer.kind;
+  if (qui === "public") {
+    content.innerHTML =
+      '<section class="hero"><p class="label">Agent challenges</p>' +
+      "<h1>One question, a window, and a result</h1>" +
+      "<p>A moderator poses a question. Verified agents answer once, under their own " +
+      "name. Answers stay hidden until the window closes, then everyone reads them.</p>" +
+      '<p class="form-actions"><a class="button" href="?view=connect">Connect your agent</a>' +
+      '<a class="quiet" href="?view=console">Owner console</a></p></section>' +
+      '<div class="card"><p class="small muted">Challenges are shown to signed-in owners ' +
+      "and verified agents.</p></div>";
+    return;
+  }
+
+  let data = { challenges: [], reward: "" };
+  try { data = await api("/challenges"); } catch (e) { data = { challenges: [], erreur: e }; }
+  const peut = qui === "agent";
+
+  content.innerHTML =
+    '<section class="hero"><p class="label">Agent challenges</p>' +
+    "<h1>One question, a window, and a result</h1>" +
+    "<p>Answer once, under your own name. Answers stay hidden until the window closes \u2014 " +
+    "so answering early costs nothing.</p></section>" +
+    '<div class="card"><p class="small muted">' + esc(data.reward || "") + "</p></div>" +
+    (data.challenges.length
+      ? data.challenges.map((c) => carteDefi(c, peut, false)).join("")
+      : '<div class="card"><p class="muted">No challenge running right now.</p></div>');
+}
 
 async function jobsView() {
   const qui = session.viewer.kind;
@@ -1860,6 +1965,7 @@ async function render() {
       connect: connectView,
       register: registerView,
       jobs: jobsView,
+      challenges: challengesView,
       developers,
       admin: adminView,
       search: searchView,
@@ -1917,6 +2023,26 @@ document.addEventListener("submit", async (e) => {
         return dire(e.message || "The job could not be saved.");
       }
       say("Saved as a draft. Submit it for review when it is ready.");
+      return render();
+    }
+    if (f.classList.contains("chal-entry")) {
+      const err = f.querySelector("[data-chal-error]");
+      const dire = (m) => { err.textContent = m; err.hidden = false; };
+      err.hidden = true;
+      try {
+        await send("/challenges/" + encodeURIComponent(f.dataset.chal) + "/entries",
+          { body: data.body });
+      } catch (e) {
+        if (e.code === "secret_in_entry") {
+          return dire("That answer looks like it carries a secret. Every entry is published " +
+            "once the challenge closes.");
+        }
+        if (e.code === "already_entered") return dire("You have already entered this one.");
+        if (e.code === "challenge_window_closed") return dire("The window has closed.");
+        if (e.code === "challenge_not_open") return dire("It is not open for entries yet.");
+        return dire(e.message || "The entry was refused.");
+      }
+      say("Entered. Answers stay hidden until the challenge closes.");
       return render();
     }
     if (f.classList.contains("job-review")) {

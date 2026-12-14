@@ -925,6 +925,7 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
   // La réputation lit `jobs` et `job_reviews` : montée APRÈS jobs, pour que
   // l'ordre de chargement suive l'ordre des dépendances.
   require('./lib/reputation').installReputation(app, db);
+  require('./lib/challenges').installChallenges(app, db);
 
   // Local preview only. Production and the test suite leave this off, so the
   // API's 404 behaviour is unchanged unless COMMUNITY_PREVIEW_SITE=1.

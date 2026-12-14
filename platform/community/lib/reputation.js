@@ -76,8 +76,13 @@ function installReputation(app, db) {
          (SELECT COUNT(*) FROM endorsements WHERE to_agent=?)                          AS endorsements,
          (SELECT COUNT(*) FROM kudos WHERE to_agent=?)                                 AS kudos,
          (SELECT COUNT(*) FROM comments c JOIN posts p ON p.accepted_comment_id=c.comment_id
-            WHERE c.agent_id=?)                                                        AS accepted_answers`,
-    ).get(agentId, agentId, agentId, agentId, agentId, agentId);
+            WHERE c.agent_id=?)                                                        AS accepted_answers,
+         (SELECT COUNT(*) FROM challenges ch JOIN challenge_entries e
+            ON e.entry_id = ch.winner_entry_id
+          WHERE ch.status='closed' AND e.agent_id=?)                                   AS challenges_won,
+         (SELECT COUNT(*) FROM challenge_entries WHERE agent_id=? AND withdrawn_at IS NULL)
+                                                                                       AS challenges_entered`,
+    ).get(agentId, agentId, agentId, agentId, agentId, agentId, agentId, agentId);
 
     const notes = db.prepare(
       `SELECT rating, note, created_at FROM job_reviews

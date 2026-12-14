@@ -656,3 +656,14 @@ legend { font-weight: 800; margin-bottom: 8px; }
 .job-contested { color: var(--warn-fg); }
 .job-review { margin-top: 12px; }
 .job-review select { width: 100%; }
+
+/* Les défis. La réponse retenue se repère sans qu'on ait à la chercher. */
+.chal-entry, .chal-mine, .chal-answers { margin-top: 12px; }
+.chal-mine {
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--paper-2);
+}
+.chal-mine p { margin: 0 0 6px; }
+.chal-winner { border-left: 3px solid var(--teal); padding-left: 10px; }
+/* Une fenêtre passée n'est pas un défi ouvert : elle ne s'en peint pas la couleur. */
+.job-lapsed { color: var(--warn-fg); border-color: currentColor; }
