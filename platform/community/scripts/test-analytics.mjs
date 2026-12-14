@@ -390,12 +390,50 @@ for (const [nom, url] of [['accueil', `${PROD}/`], ['communauté', `${PROD}/comm
     '[fuite] AUCUNE adresse, d_aucune forme, dans toute la file');
   ok(!tout.includes(handle), '[fuite] ni le handle de l_agent');
 
-  // Les URL envoyées sont reconstruites : rien d'autre que le chemin et ?view=.
+  // Les URL envoyées sont reconstruites : chemin, `view`, et les seuls
+  // paramètres de campagne — rien d'autre.
   const vues = evenements(await file(p), 'page_view').map((e) => e[2].page_path);
-  ok(vues.every((v) => /^\/[^?]*(\?view=[a-z-]+)?$/.test(v)),
+  ok(vues.every((v) => /^\/[^?]*(\?(view|utm_[a-z]+)=[A-Za-z0-9._-]+(&(view|utm_[a-z]+)=[A-Za-z0-9._-]+)*)?$/.test(v)),
     `[fuite] les chemins envoyés sont propres :: ${JSON.stringify(vues)}`);
 
   ok(erreurs.length === 0, `[parcours] aucune erreur console :: ${JSON.stringify(erreurs)}`);
+  await ctx.close();
+}
+
+/* ═══ 4b · LES PARAMÈTRES DE CAMPAGNE PASSENT, le reste est jeté ═══════════ *
+ *
+ * C'est la condition de toute attribution : GA4 lit l'origine d'une visite
+ * dans `utm_source` et compagnie, à même l'URL de la page. Les supprimer
+ * ferait arriver tout le trafic des publications en « direct », c'est-à-dire
+ * en origine inconnue — un fait que nous aurions fabriqué nous-mêmes.
+ */
+{
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  const p = await page(ctx);
+  await p.goto(`${PROD}/community`, { waitUntil: 'networkidle' });
+  await p.locator('.amu-consent-yes').click();
+  await p.waitForTimeout(500);
+
+  // Une URL de campagne réaliste, AVEC un passager clandestin.
+  await p.goto(`${PROD}/?utm_source=facebook&utm_medium=social&utm_campaign=lancement-2026-12`
+    + `&utm_content=post-fb&fbclid=AbCdEf123&email=quelqu-un%40example.com`,
+    { waitUntil: 'networkidle' });
+  await p.waitForTimeout(800);
+  const vue = evenements(await file(p), 'page_view').pop();
+  const chemin = vue ? vue[2].page_path : '';
+  ok(/utm_source=facebook/.test(chemin) && /utm_medium=social/.test(chemin)
+     && /utm_campaign=lancement-2026-12/.test(chemin) && /utm_content=post-fb/.test(chemin),
+    `[campagne] les cinq paramètres d_attribution passent :: ${chemin}`);
+  ok(!/fbclid/.test(chemin), `[campagne] mais PAS fbclid :: ${chemin}`);
+  ok(!/email|%40|@/.test(chemin), `[campagne] et surtout pas une adresse :: ${chemin}`);
+
+  // Une valeur hostile est écartée comme les autres.
+  await p.goto(`${PROD}/?utm_source=a%40b.com&utm_campaign=` + 'x'.repeat(80),
+    { waitUntil: 'networkidle' });
+  await p.waitForTimeout(700);
+  const sale = evenements(await file(p), 'page_view').pop()[2].page_path;
+  ok(!/utm_source/.test(sale) && !/utm_campaign/.test(sale),
+    `[campagne] une valeur avec arobase ou trop longue est JETÉE :: ${sale}`);
   await ctx.close();
 }
 

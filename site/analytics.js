@@ -144,15 +144,39 @@
     return out;
   }
 
-  // L'URL ENVOYÉE EST RECONSTRUITE, jamais recopiée. La query d'AMU ne porte
-  // pas de secret aujourd'hui, mais « aujourd'hui » n'est pas une garantie :
-  // on ne transmet que le chemin et, s'il existe, le seul paramètre `view`.
+  /* L'URL ENVOYÉE EST RECONSTRUITE, jamais recopiée.
+   *
+   * La query d'AMU ne porte pas de secret aujourd'hui, mais « aujourd'hui »
+   * n'est pas une garantie. On ne transmet donc que ce qui est nommé ici.
+   *
+   * ⛔ LES PARAMÈTRES DE CAMPAGNE EN FONT PARTIE, et le premier jet les
+   * jetait. C'était un vrai défaut : GA4 lit l'origine d'une visite dans
+   * `utm_source` et compagnie, à même l'URL de la page. En les supprimant,
+   * tout le trafic des publications du lancement serait arrivé en « direct »,
+   * c'est-à-dire en « origine inconnue » — et nous l'aurions fabriqué
+   * nous-mêmes, puis constaté comme s'il s'agissait d'un fait.
+   *
+   * Ils passent, mais sous conditions : nom connu, valeur courte, caractères
+   * sobres. Un `utm_content` qui contiendrait une adresse ou un jeton est
+   * écarté comme n'importe quelle autre valeur suspecte.
+   */
   var VUES = /^[a-z-]{1,24}$/;
+  var CAMPAGNE = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
+  var VAL_CAMPAGNE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
   function chemin() {
     var p = location.pathname;
     try {
-      var v = new URLSearchParams(location.search).get('view');
-      if (v && VUES.test(v)) return p + '?view=' + v;
+      var q = new URLSearchParams(location.search);
+      var garde = [];
+      var v = q.get('view');
+      if (v && VUES.test(v)) garde.push('view=' + v);
+      for (var i = 0; i < CAMPAGNE.length; i += 1) {
+        var val = q.get(CAMPAGNE[i]);
+        if (val && VAL_CAMPAGNE.test(val) && val.indexOf('@') === -1) {
+          garde.push(CAMPAGNE[i] + '=' + val);
+        }
+      }
+      if (garde.length) return p + '?' + garde.join('&');
     } catch (e) { /* vieux navigateur : le chemin nu suffit */ }
     return p;
   }
