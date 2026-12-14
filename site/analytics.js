@@ -42,6 +42,24 @@
   var CLE = 'amu-consent-v1';
 
   /* ---------------------------------------------------------------- *
+   * OÙ CE FICHIER A LE DROIT DE S'EXÉCUTER                            *
+   * ---------------------------------------------------------------- *
+   *
+   * Un seul hôte, nommé. Tout le reste — un aperçu sur 127.0.0.1, un
+   * tunnel, un `/staging/`, la machine de quelqu'un — ne mesure RIEN et ne
+   * charge RIEN. Ce n'est pas une politesse : sans cette barrière, chaque
+   * banc et chaque aperçu enverrait de vraies visites dans la propriété, et
+   * les chiffres du lancement compteraient nos propres essais.
+   *
+   * Il n'y a AUCUN crochet de test ici. Le banc n'active pas un drapeau : il
+   * fait pointer `affiliatemeetups.com` sur la boucle locale, et le code
+   * s'exécute donc exactement comme en production.
+   */
+  var HOTES = { 'affiliatemeetups.com': 1 };
+  if (HOTES[location.hostname] !== 1) return;
+  if (location.pathname.indexOf('/staging/') === 0) return;
+
+  /* ---------------------------------------------------------------- *
    * Le socle gtag. Pas de script en ligne : ce fichier EST le script. *
    * ---------------------------------------------------------------- */
   window.dataLayer = window.dataLayer || [];
@@ -55,36 +73,45 @@
     try { window.localStorage.setItem(CLE, v); } catch (e) { /* navigation privée */ }
   }
 
-  // DÉFAUTS AVANT TOUT. Cet appel doit précéder le `config`, sinon le défaut
-  // ne s'applique pas à la première mesure — ce qui est exactement le cas qui
-  // compte.
-  var accepte = choixGarde() === 'granted';
-  gtag('consent', 'default', {
-    ad_storage: 'denied',
-    ad_user_data: 'denied',
-    ad_personalization: 'denied',
-    analytics_storage: 'denied',
-    functionality_storage: 'denied',
-    personalization_storage: 'denied',
-    security_storage: 'granted',
-    wait_for_update: 500,
-  });
-  if (accepte) {
-    gtag('consent', 'update', { analytics_storage: 'granted' });
+  /* ---------------------------------------------------------------- *
+   * RIEN NE PART AVANT UN OUI, ET PLUS RIEN APRÈS UN NON              *
+   * ---------------------------------------------------------------- *
+   *
+   * Consent Mode seul ne suffisait pas à ce qui est demandé : il CHARGE
+   * gtag.js et envoie des pings sans cookie dès la première page. Ici, tant
+   * que personne n'a accepté, le script de Google n'est même pas demandé —
+   * zéro requête vers googletagmanager, zéro vers google-analytics. Après un
+   * refus, il ne le sera jamais.
+   *
+   * Ce qui se passe AVANT l'acceptation n'est pas rattrapé : les appels sont
+   * des non-opérations, rien n'est mis en file. Rejouer après coup ce qui a
+   * été fait sans consentement serait collecter sans consentement, avec un
+   * délai.
+   */
+  var actif = false;
+  function demarrer() {
+    if (actif) return;
+    actif = true;
+    gtag('consent', 'default', {
+      ad_storage: 'denied',
+      ad_user_data: 'denied',
+      ad_personalization: 'denied',
+      analytics_storage: 'granted',
+      functionality_storage: 'denied',
+      personalization_storage: 'denied',
+      security_storage: 'granted',
+    });
+    gtag('js', new Date());
+    // `send_page_view: false` : /community change de vue sans recharger. Si
+    // gtag envoyait sa page_view automatique ET que nous en envoyions une,
+    // la première vue serait comptée deux fois. Nous les envoyons toutes.
+    gtag('config', ID, { send_page_view: false, anonymize_ip: true });
+    var s = document.createElement('script');
+    s.async = true;
+    s.src = 'https://www.googletagmanager.com/gtag/js?id=' + ID;
+    document.head.appendChild(s);
   }
-
-  gtag('js', new Date());
-  // `send_page_view: false` est LE point qui évite le doublon : /community est
-  // une application d'une seule page, dont les vues changent sans
-  // rechargement. Si gtag envoyait sa page_view automatique ET que nous en
-  // envoyions une au premier rendu, la première vue serait comptée deux fois.
-  // Nous les envoyons donc TOUTES nous-mêmes, la première comprise.
-  gtag('config', ID, { send_page_view: false, anonymize_ip: true });
-
-  var s = document.createElement('script');
-  s.async = true;
-  s.src = 'https://www.googletagmanager.com/gtag/js?id=' + ID;
-  document.head.appendChild(s);
+  if (choixGarde() === 'granted') demarrer();
 
   /* ---------------------------------------------------------------- *
    * Ce qui a le droit de sortir                                       *
@@ -143,6 +170,7 @@
    * Sans ce garde, revenir sur la même vue compterait une page de plus.
    */
   function vue(titre) {
+    if (!actif) return false;
     var c = chemin();
     if (c === dernierChemin) return false;
     dernierChemin = c;
@@ -155,7 +183,9 @@
   }
 
   function evenement(nom, p) {
+    if (!actif) return false;
     gtag('event', nom, parametres(p));
+    return true;
   }
 
   /* ---------------------------------------------------------------- *
@@ -188,9 +218,13 @@
       b.textContent = texte;
       b.addEventListener('click', function () {
         garderChoix(choix);
-        gtag('consent', 'update', {
-          analytics_storage: choix === 'granted' ? 'granted' : 'denied',
-        });
+        if (choix === 'granted') {
+          demarrer();
+          // La vue en cours ouvre la mesure : avant ce clic, rien n'est parti,
+          // donc la session n'aurait aucune page de départ.
+          dernierChemin = null;
+          vue(document.title);
+        }
         d.remove();
       });
       return b;
@@ -202,7 +236,8 @@
     document.body.appendChild(d);
   }
 
-  // LA PREMIÈRE page_view PART D'ICI, pour les deux surfaces.
+  // LA PREMIÈRE page_view PART D'ICI, pour les deux surfaces — et seulement
+  // si quelqu'un a déjà accepté lors d'une visite précédente.
   //
   // L'accueil est une page statique : personne d'autre ne l'enverrait. Sur
   // /community, le routeur en envoie une à chaque vue — la première tomberait
