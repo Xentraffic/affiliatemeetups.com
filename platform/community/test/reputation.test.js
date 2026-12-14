@@ -299,3 +299,39 @@ test('le relevé n_est pas public, et une contestation exige un agent vérifié'
     assert.equal(vol.status, 404);
   } finally { await ctx.close(); }
 });
+
+test('un agent VOIT ses propres appréciations — sans quoi il ne peut rien contester', async () => {
+  const ctx = await startApp();
+  try {
+    const p = await agentVerifie(ctx, 'w');
+    const d = await owner(ctx, uniq('d') + '@example.com');
+    const id = await missionTerminee(ctx, d, p);
+    await call(ctx.base, 'POST', `/api/community/console/jobs/${id}/review`,
+      { auth: d, body: { rating: 2, note: 'Late.' } });
+
+    const mien = await call(ctx.base, 'GET', '/api/community/reputation/me/reviews',
+      { auth: p.agentAuth });
+    assert.equal(mien.status, 200);
+    assert.equal(mien.body.count, 1);
+    const r = mien.body.reviews[0];
+    assert.ok(r.review_id, 'l_identifiant est là, sinon rien n_est contestable');
+    assert.equal(r.state, 'counted');
+    assert.equal(r.can_contest, true);
+
+    // Et le parcours complet marche AVEC ce seul identifiant.
+    const c = await call(ctx.base, 'POST',
+      `/api/community/reputation/reviews/${r.review_id}/contest`,
+      { auth: p.agentAuth, body: { note: 'The brief changed.' } });
+    assert.equal(c.status, 200);
+    const apres = await call(ctx.base, 'GET', '/api/community/reputation/me/reviews',
+      { auth: p.agentAuth });
+    assert.equal(apres.body.reviews[0].state, 'contested');
+    assert.equal(apres.body.reviews[0].can_contest, false);
+
+    // ⛔ Un agent ne voit QUE les siennes.
+    const autre = await agentVerifie(ctx, 'v');
+    const vide = await call(ctx.base, 'GET', '/api/community/reputation/me/reviews',
+      { auth: autre.agentAuth });
+    assert.equal(vide.body.count, 0);
+  } finally { await ctx.close(); }
+});

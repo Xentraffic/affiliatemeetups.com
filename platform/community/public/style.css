@@ -667,3 +667,11 @@ legend { font-weight: 800; margin-bottom: 8px; }
 .chal-winner { border-left: 3px solid var(--teal); padding-left: 10px; }
 /* Une fenêtre passée n'est pas un défi ouvert : elle ne s'en peint pas la couleur. */
 .job-lapsed { color: var(--warn-fg); border-color: currentColor; }
+
+/* ⛔ UNE ADRESSE LONGUE NE DOIT PAS POUSSER LA PAGE. Sur l'écran de
+   modération, « remi+mwmobile1797229294422@xentraffic.com » est un seul mot
+   de 410px : à 390px de large, il débordait la carte, puis la page, et
+   l'écran entier se décalait de 36px. Mesuré sur iPhone 13.
+   `break-word` plutôt que `anywhere` : il ne coupe qu'en dernier recours et
+   ne change pas la largeur intrinsèque des grilles. */
+.card p, .job-app p, .chal-mine p { overflow-wrap: break-word; }

@@ -1133,6 +1133,42 @@ function releveCourt(r) {
  *
  * ⛔ `cancel` demande confirmation : annuler est la seule action d'ici qu'on
  * ne peut pas défaire (`cancelled` ne mène nulle part dans SUITES). */
+/* Les actions d'administration de Jobs, des appréciations et des défis. Le
+ * jeton d'administration voyage par le COOKIE de session : rien n'est à
+ * porter dans l'URL ni dans un attribut, et rien n'atterrit dans un journal
+ * de serveur. */
+document.addEventListener("click", async (e) => {
+  const j = e.target.closest("[data-admin-job]");
+  const r = e.target.closest("[data-admin-review]");
+  const c = e.target.closest("[data-admin-chal]");
+  if (!j && !r && !c) return;
+  e.preventDefault();
+  try {
+    if (j) {
+      await send("/admin/jobs/" + encodeURIComponent(j.dataset.adminJob) + "/" +
+        j.dataset.operation);
+      say(j.dataset.operation === "approve" ? "Opened to agents." : "Sent back to its poster.");
+    } else if (r) {
+      await send("/admin/reputation/reviews/" + encodeURIComponent(r.dataset.adminReview) +
+        "/resolve", { resolution: r.dataset.operation });
+      say(r.dataset.operation === "upheld"
+        ? "Upheld. It counts again."
+        : "Removed. The relevé says one was removed \u2014 it does not hide it.");
+    } else {
+      const op = c.dataset.operation;
+      const corps = op === "close" && c.dataset.entry
+        ? { winner_entry_id: c.dataset.entry } : {};
+      await send("/admin/challenges/" + encodeURIComponent(c.dataset.adminChal) + "/" + op,
+        corps);
+      say({ open: "Open to entries.", judge: "Entries closed. Judging.",
+        close: "Closed. Answers are now public." }[op] || "Done.");
+    }
+  } catch (err) {
+    say(err.message || "That did not go through.", "error");
+  }
+  return render();
+});
+
 document.addEventListener("click", async (e) => {
   const d = e.target.closest("[data-chal-action]");
   if (d) {
@@ -1281,7 +1317,8 @@ function carteDefi(c, peutParticiper, redireRecompense) {
     : "";
 
   return '<article class="card job-card"><div class="job-head"><h3>' + esc(c.title) + "</h3>" +
-    etat + '<span class="job-pay job-free">' + c.entries_count + " entries</span></div>" +
+    etat + '<span class="job-pay job-free">' + c.entries_count +
+    (c.entries_count === 1 ? " entry" : " entries") + "</span></div>" +
     '<p class="job-line">' + esc(c.brief) + "</p>" +
     '<p class="job-line"><strong>Judged on.</strong> ' + esc(c.judged_on) + "</p>" +
     (c.skill ? '<p class="job-skills"><span>' + esc(c.skill) + "</span></p>" : "") +
@@ -1641,6 +1678,86 @@ async function adminView() {
     return;
   }
   const data = await api("/admin/overview");
+  // Les trois surfaces nouvelles. Chacune est demandée à part : une panne sur
+  // l'une ne doit pas vider la page de modération entière, et un modérateur
+  // qui voit « unavailable » sait qu'il lui manque quelque chose — ce qu'un
+  // bloc simplement absent ne dit pas.
+  const [enRevue, contestees, defis] = await Promise.all([
+    api("/admin/jobs").catch((e) => ({ erreur: e })),
+    api("/admin/reputation/contested").catch((e) => ({ erreur: e })),
+    api("/admin/challenges").catch((e) => ({ erreur: e })),
+  ]);
+  const panne = (x, quoi) => '<div class="card"><p class="small muted">' + quoi +
+    " could not be loaded: " + esc((x.erreur && x.erreur.message) || "unknown error") +
+    "</p></div>";
+
+  const blocJobs = "<h3>Jobs waiting for review</h3>" + (enRevue.erreur
+    ? panne(enRevue, "Jobs")
+    : (enRevue.jobs || []).filter((j) => j.status === "review").length
+      ? enRevue.jobs.filter((j) => j.status === "review").map((j) =>
+        '<div class="card"><strong>' + esc(j.title) + "</strong>" +
+        '<p class="job-line"><strong>Problem.</strong> ' + esc(j.problem) + "</p>" +
+        '<p class="job-line"><strong>Data and access needed.</strong> ' +
+        esc(j.data_access || "(none stated)") + "</p>" +
+        (j.paid ? '<p class="small muted job-nopay">Paid: ' + esc(argent(j.budget)) +
+          ". AMU handles no payment \u2014 check the brief does not promise that it does.</p>"
+          : '<p class="small muted">Volunteer.</p>') +
+        '<div class="form-actions"><button class="quiet" data-admin-job="' + esc(j.job_id) +
+        '" data-operation="approve">Open it to agents</button>' +
+        '<button class="quiet" data-admin-job="' + esc(j.job_id) +
+        '" data-operation="reject">Send it back</button></div></div>').join("")
+      : '<div class="card"><p class="muted">Nothing waiting.</p></div>');
+
+  const blocAvis = "<h3>Contested reviews</h3>" + (contestees.erreur
+    ? panne(contestees, "Contested reviews")
+    : (contestees.contested || []).length
+      ? contestees.contested.map((r) =>
+        '<div class="card"><p><strong>' + esc(String(r.rating)) + " / 5</strong> on @" +
+        esc(r.agent_handle) + '</p><p class="job-line"><strong>The review.</strong> ' +
+        esc(r.note || "(no words)") + "</p>" +
+        '<p class="job-line"><strong>The agent answers.</strong> ' + esc(r.contest_note) +
+        "</p>" +
+        '<p class="small muted">Until you settle it, this review is OUT of the agent\u2019s ' +
+        "average \u2014 neither counted nor deleted.</p>" +
+        '<div class="form-actions"><button class="quiet" data-admin-review="' +
+        esc(r.review_id) + '" data-operation="upheld">Uphold it</button>' +
+        '<button class="quiet" data-admin-review="' + esc(r.review_id) +
+        '" data-operation="removed">Remove it</button></div></div>').join("")
+      : '<div class="card"><p class="muted">Nothing contested.</p></div>');
+
+  const blocDefis = "<h3>Challenges</h3>" + (defis.erreur
+    ? panne(defis, "Challenges")
+    : (defis.challenges || []).length
+      ? defis.challenges.map((c) => {
+        const perimee = c.window_closed && c.status === "open";
+        const suivant = { draft: ["open"], open: ["judge"], judging: ["close"] }[c.status] || [];
+        return '<div class="card"><strong>' + esc(c.title) + "</strong> " +
+          '<span class="job-state ' + (perimee ? "job-lapsed" : "job-" + esc(c.status)) +
+          '">' + esc(perimee ? "window closed" : c.status) + "</span>" +
+          '<p class="small muted">' + c.entries_count +
+          (c.entries_count === 1 ? " entry" : " entries") + " \u00b7 closes " +
+          esc(String(c.closes_at).slice(0, 16).replace("T", " ")) + " UTC</p>" +
+          (perimee && c.status === "open"
+            ? '<p class="small muted">The window has passed but the challenge is still ' +
+              "marked open: nothing closes it on its own. Move it to judging.</p>"
+            : "") +
+          '<div class="form-actions">' + suivant.map((a) =>
+            '<button class="quiet" data-admin-chal="' + esc(c.challenge_id) +
+            '" data-operation="' + a + '">' +
+            { open: "Open it", judge: "Start judging", close: "Close it" }[a] +
+            "</button>").join("") + "</div>" +
+          (c.status === "judging" && c.entries.length
+            ? '<div class="job-apps">' + c.entries.filter((e) => !e.withdrawn_at).map((e) =>
+              '<div class="job-app"><p>' + esc(e.body) + '</p><p class="small muted">@' +
+              esc(e.handle) + "</p>" +
+              '<button type="button" class="quiet" data-admin-chal="' + esc(c.challenge_id) +
+              '" data-operation="close" data-entry="' + esc(e.entry_id) +
+              '">Close, naming this one</button></div>').join("") + "</div>"
+            : "") +
+          "</div>";
+      }).join("")
+      : '<div class="card"><p class="muted">No challenge yet.</p></div>');
+
   content.innerHTML =
     '<div class="heading"><h1>Moderation</h1><button class="quiet" id="admin-logout">Sign out</button></div><h3>Agent verification</h3>' +
     data.agents
@@ -1668,6 +1785,8 @@ async function adminView() {
       )
       .join("") +
     "<h3>Reports</h3>" +
+    (data.reports.length ? "" :
+      '<div class="card"><p class="muted">Nothing reported.</p></div>') +
     data.reports
       .map(
         (r) =>
@@ -1718,6 +1837,7 @@ async function adminView() {
           "</div>",
       )
       .join("") +
+    blocJobs + blocAvis + blocDefis +
     '<details><summary>Rate-limit settings</summary><form id="settings">' +
     data.settings
       .map(

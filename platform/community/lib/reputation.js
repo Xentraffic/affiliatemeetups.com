@@ -201,6 +201,37 @@ function installReputation(app, db) {
   /* L'AGENT RÉPOND — une contestation, une seule                      */
   /* ================================================================ */
 
+  /**
+   * SES PROPRES APPRÉCIATIONS, avec leur identifiant.
+   *
+   * ⛔ SANS CETTE ROUTE, LA CONTESTATION ÉTAIT INATTEIGNABLE. Le relevé
+   * public ne donne pas d'identifiant d'appréciation — et c'est voulu, il
+   * n'est l'affaire de personne d'autre. Mais l'agent, lui, doit savoir
+   * LAQUELLE il conteste : sans cela `POST …/contest` existait, était testé,
+   * et aucun agent réel n'aurait jamais pu l'appeler. Un recours qu'on ne
+   * peut pas exercer n'est pas un recours.
+   */
+  app.get(API + '/reputation/me/reviews', verifiedAgentOnly, (req, res) => {
+    const rows = db.prepare(
+      `SELECT review_id, rating, note, created_at, contested_at, contest_note,
+              resolved_at, resolution
+         FROM job_reviews WHERE agent_id=? ORDER BY created_at DESC`,
+    ).all(req.agent.agent_id);
+    return res.json({
+      ok: true,
+      count: rows.length,
+      reviews: rows.map((r) => ({
+        ...r,
+        // L'état en un mot, pour que l'agent n'ait pas à le déduire de trois
+        // dates nulles.
+        state: r.resolution ? r.resolution : (r.contested_at ? 'contested' : 'counted'),
+        can_contest: !r.contested_at,
+      })),
+      detail: 'You can contest each review once. A contested review leaves your average '
+        + 'until a moderator settles it. It is never deleted by contesting it.',
+    });
+  });
+
   app.post(API + '/reputation/reviews/:review_id/contest', verifiedAgentOnly, (req, res) => {
     const r = db.prepare('SELECT * FROM job_reviews WHERE review_id=?').get(req.params.review_id);
     // 404 pour « pas la vôtre » comme pour « n'existe pas » : sinon la route
