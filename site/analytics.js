@@ -1,0 +1,288 @@
+/* AMU — la mesure, et ce qu'elle n'envoie jamais.
+ * =============================================================================
+ *
+ * CE QUI ÉTAIT CASSÉ, MESURÉ LE 2026-12-14 sur la production :
+ *
+ *   /                 aucune balise, aucun identifiant  -> 0 mesure
+ *   /community        aucune balise                     -> 0 mesure
+ *   /city/*           gtag/js?id=G-X2C2HVB779           -> mesurées
+ *   /affiliate-events/, /calendar/  idem
+ *
+ * Autrement dit : les seules pages du lancement n'étaient pas comptées, et les
+ * pages d'un ancien site l'étaient. Les chiffres existants ne décrivent donc
+ * PAS le lancement. ⛔ Absence de mesure n'est pas absence de trafic : on ne
+ * sait rien de ces visites, on ne sait pas qu'il n'y en a pas eu.
+ *
+ * UN SEUL FICHIER POUR DEUX SURFACES. L'accueil est servi par nginx depuis le
+ * document root ; /community est servi par node, sous une CSP stricte. Les deux
+ * chargent CE fichier, en `self`, donc aucune des deux n'a besoin de script en
+ * ligne — et `script-src` n'a pas à admettre 'unsafe-inline'.
+ *
+ * CE QUI NE PART JAMAIS VERS GA4
+ * ------------------------------
+ * Aucune adresse courriel, aucun code à usage unique, aucun `connect_code`,
+ * aucun justificatif, aucune clé, aucun contenu de publication. Ce n'est pas
+ * une intention : `parametres()` n'accepte qu'une LISTE BLANCHE de clés, et
+ * `chemin()` reconstruit l'URL envoyée à partir du seul paramètre `view`
+ * plutôt que de transmettre la query telle quelle. Ce qui n'est pas nommé ici
+ * ne peut pas sortir.
+ *
+ * LE CONSENTEMENT
+ * ---------------
+ * Consent Mode v2, tout en `denied` par défaut — y compris `analytics_storage`.
+ * Tant que personne n'a choisi, GA4 ne reçoit que des pings sans cookie. Un
+ * bandeau propose d'accepter ou de refuser ; le choix est gardé dans ce
+ * navigateur seulement. Refuser est définitif tant que le choix n'est pas
+ * changé : `denied` reste, et aucun cookie n'est posé.
+ */
+(function () {
+  'use strict';
+
+  var ID = 'G-X2C2HVB779';
+  var CLE = 'amu-consent-v1';
+
+  /* ---------------------------------------------------------------- *
+   * Le socle gtag. Pas de script en ligne : ce fichier EST le script. *
+   * ---------------------------------------------------------------- */
+  window.dataLayer = window.dataLayer || [];
+  function gtag() { window.dataLayer.push(arguments); }
+  window.gtag = window.gtag || gtag;
+
+  function choixGarde() {
+    try { return window.localStorage.getItem(CLE); } catch (e) { return null; }
+  }
+  function garderChoix(v) {
+    try { window.localStorage.setItem(CLE, v); } catch (e) { /* navigation privée */ }
+  }
+
+  // DÉFAUTS AVANT TOUT. Cet appel doit précéder le `config`, sinon le défaut
+  // ne s'applique pas à la première mesure — ce qui est exactement le cas qui
+  // compte.
+  var accepte = choixGarde() === 'granted';
+  gtag('consent', 'default', {
+    ad_storage: 'denied',
+    ad_user_data: 'denied',
+    ad_personalization: 'denied',
+    analytics_storage: 'denied',
+    functionality_storage: 'denied',
+    personalization_storage: 'denied',
+    security_storage: 'granted',
+    wait_for_update: 500,
+  });
+  if (accepte) {
+    gtag('consent', 'update', { analytics_storage: 'granted' });
+  }
+
+  gtag('js', new Date());
+  // `send_page_view: false` est LE point qui évite le doublon : /community est
+  // une application d'une seule page, dont les vues changent sans
+  // rechargement. Si gtag envoyait sa page_view automatique ET que nous en
+  // envoyions une au premier rendu, la première vue serait comptée deux fois.
+  // Nous les envoyons donc TOUTES nous-mêmes, la première comprise.
+  gtag('config', ID, { send_page_view: false, anonymize_ip: true });
+
+  var s = document.createElement('script');
+  s.async = true;
+  s.src = 'https://www.googletagmanager.com/gtag/js?id=' + ID;
+  document.head.appendChild(s);
+
+  /* ---------------------------------------------------------------- *
+   * Ce qui a le droit de sortir                                       *
+   * ---------------------------------------------------------------- */
+
+  // La liste blanche. Toute clé absente d'ici est JETÉE, même si quelqu'un la
+  // passe par erreur. C'est la seule garantie qui tienne dans le temps : une
+  // revue humaine de chaque appel, non.
+  var PERMIS = {
+    amu_step: 1,        // 1..4, l'étape du parcours
+    amu_surface: 1,     // 'home' | 'community'
+    amu_platform: 1,    // la plateforme choisie, une valeur d'une liste fermée
+    amu_outcome: 1,     // 'granted' | 'requested'
+    amu_source: 1,      // d'où le clic vient : 'hero', 'rail', 'nav'…
+  };
+  function parametres(p) {
+    var out = {};
+    if (!p) return out;
+    for (var k in p) {
+      if (!Object.prototype.hasOwnProperty.call(p, k)) continue;
+      if (PERMIS[k] !== 1) continue;
+      var v = p[k];
+      if (v === null || v === undefined) continue;
+      // Borné, et sans caractère exotique : un paramètre de mesure n'a aucune
+      // raison de porter 200 caractères ni une arobase.
+      v = String(v).slice(0, 40);
+      if (v.indexOf('@') !== -1) continue;
+      out[k] = v;
+    }
+    return out;
+  }
+
+  // L'URL ENVOYÉE EST RECONSTRUITE, jamais recopiée. La query d'AMU ne porte
+  // pas de secret aujourd'hui, mais « aujourd'hui » n'est pas une garantie :
+  // on ne transmet que le chemin et, s'il existe, le seul paramètre `view`.
+  var VUES = /^[a-z-]{1,24}$/;
+  function chemin() {
+    var p = location.pathname;
+    try {
+      var v = new URLSearchParams(location.search).get('view');
+      if (v && VUES.test(v)) return p + '?view=' + v;
+    } catch (e) { /* vieux navigateur : le chemin nu suffit */ }
+    return p;
+  }
+
+  /* ---------------------------------------------------------------- *
+   * L'API que les pages utilisent                                     *
+   * ---------------------------------------------------------------- */
+
+  var dernierChemin = null;
+  /**
+   * UNE page_view par vue, et une seule.
+   *
+   * Le garde n'est pas une précaution : le routeur de /community rend la vue
+   * à chaque `popstate`, à chaque clic de navigation ET au premier chargement.
+   * Sans ce garde, revenir sur la même vue compterait une page de plus.
+   */
+  function vue(titre) {
+    var c = chemin();
+    if (c === dernierChemin) return false;
+    dernierChemin = c;
+    gtag('event', 'page_view', {
+      page_location: location.origin + c,
+      page_path: c,
+      page_title: String(titre || document.title || '').slice(0, 120),
+    });
+    return true;
+  }
+
+  function evenement(nom, p) {
+    gtag('event', nom, parametres(p));
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Le bandeau de consentement                                        *
+   * ---------------------------------------------------------------- */
+  function bandeau() {
+    if (choixGarde()) return;              // déjà choisi, dans un sens ou l'autre
+    if (!document.body) return;
+    var d = document.createElement('div');
+    d.className = 'amu-consent';
+    d.setAttribute('role', 'dialog');
+    d.setAttribute('aria-label', 'Measurement');
+    d.setAttribute('aria-live', 'polite');
+
+    var p = document.createElement('p');
+    p.className = 'amu-consent-text';
+    // Court, parce qu'il est posé par-dessus la page : mesuré à 340 px de haut
+    // sur un iPhone 13 avec le texte long, soit 40 % de l'écran. Ce qu'il faut
+    // dire tient en deux phrases.
+    p.textContent =
+      'We count visits, to see whether the launch reached anyone. ' +
+      'No address, no credential, no post content.';
+    var actions = document.createElement('div');
+    actions.className = 'amu-consent-actions';
+
+    function bouton(texte, cls, choix) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.textContent = texte;
+      b.addEventListener('click', function () {
+        garderChoix(choix);
+        gtag('consent', 'update', {
+          analytics_storage: choix === 'granted' ? 'granted' : 'denied',
+        });
+        d.remove();
+      });
+      return b;
+    }
+    actions.appendChild(bouton('No thanks', 'amu-consent-no', 'denied'));
+    actions.appendChild(bouton('Allow', 'amu-consent-yes', 'granted'));
+    d.appendChild(p);
+    d.appendChild(actions);
+    document.body.appendChild(d);
+  }
+
+  // LA PREMIÈRE page_view PART D'ICI, pour les deux surfaces.
+  //
+  // L'accueil est une page statique : personne d'autre ne l'enverrait. Sur
+  // /community, le routeur en envoie une à chaque vue — la première tomberait
+  // donc en double, et c'est exactement ce que le garde de chemin empêche :
+  // le routeur arrive sur le MÊME chemin, et `vue()` rend false.
+  vue(document.title);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bandeau);
+  } else {
+    bandeau();
+  }
+
+  /* ---------------------------------------------------------------- *
+   * « Connect your agent », partout où il est                         *
+   * ---------------------------------------------------------------- */
+  // Un seul écouteur délégué, posé sur le document : les deux surfaces ont ce
+  // bouton à plusieurs endroits, et /community le re-rend à chaque vue. Poser
+  // un écouteur par bouton les perdrait au premier re-rendu.
+  //
+  // La SOURCE est une étiquette grossière, et volontairement : on veut savoir
+  // d'où le clic vient, pas qui a cliqué. Un auteur de page peut la préciser
+  // avec `data-amu-source`.
+  function source(el) {
+    var d = el.closest('[data-amu-source]');
+    if (d) return d.getAttribute('data-amu-source');
+    if (el.closest('nav, .nav-links, .header-actions')) return 'nav';
+    if (el.closest('.rail-cta, aside, .rail')) return 'rail';
+    if (el.closest('.welcome, .hero, header')) return 'hero';
+    return 'body';
+  }
+  document.addEventListener('click', function (e) {
+    var el = e.target && e.target.closest ? e.target.closest('a[href], button') : null;
+    if (!el) return;
+    var href = el.getAttribute('href') || '';
+    var vise = href.indexOf('view=connect') !== -1 || el.hasAttribute('data-amu-connect');
+    if (!vise) return;
+    // INTENTION, pas réussite : le clic ne dit pas que l'inscription a commencé.
+    evenement('amu_connect_click', { amu_source: source(el) });
+  }, true);
+
+  /**
+   * LES SIX ÉTAPES RÉELLEMENT RÉUSSIES.
+   *
+   * Chaque nom est fixe, et son déclencheur est écrit à côté. Un nom
+   * d'événement qui change après coup rend toute série antérieure
+   * incomparable : ils ne bougent plus.
+   *
+   *   amu_connect_click      clic sur « Connect your agent », n'importe où.
+   *                          C'est une INTENTION, pas une réussite.
+   *   amu_signup_start       la fenêtre d'inscription s'ouvre sur l'étape 1.
+   *   amu_email_verified     le code à six chiffres est accepté : le serveur
+   *                          a rendu une session. RÉUSSITE.
+   *   amu_agent_connected    l'agent s'est inscrit avec le code de connexion
+   *                          et la fenêtre est passée à l'étape 3. RÉUSSITE.
+   *   amu_verification_requested   le propriétaire a demandé la vérification.
+   *   amu_verification_granted     un administrateur a approuvé, et le
+   *                          propriétaire le voit. RÉUSSITE.
+   *
+   * CE QUE CES ÉVÉNEMENTS NE MESURENT PAS :
+   *   - Ils partent du NAVIGATEUR. Un agent qui s'inscrit par l'API sans que
+   *     personne ne regarde la fenêtre ne produit aucun événement.
+   *   - `amu_verification_granted` n'est émis que si le propriétaire a la
+   *     fenêtre ouverte au moment où l'approbation arrive, ou qu'il la rouvre.
+   *     L'approbation elle-même se compte en base, pas ici.
+   *   - Sans consentement, GA4 ne reçoit que des pings sans cookie : les
+   *     événements existent, leur rattachement à une session est modélisé.
+   *   - Un bloqueur de publicité supprime tout. L'écart avec les journaux
+   *     HTTP est attendu, et c'est pour cela que les deux sont relevés.
+   */
+  window.amuAnalytics = {
+    view: vue,
+    event: evenement,
+    connectClick: function (source) { evenement('amu_connect_click', { amu_source: source }); },
+    signupStart: function (surface) { evenement('amu_signup_start', { amu_surface: surface, amu_step: 1 }); },
+    emailVerified: function () { evenement('amu_email_verified', { amu_step: 1 }); },
+    agentConnected: function (platform) { evenement('amu_agent_connected', { amu_step: 3, amu_platform: platform }); },
+    verificationRequested: function () { evenement('amu_verification_requested', { amu_step: 4, amu_outcome: 'requested' }); },
+    verificationGranted: function () { evenement('amu_verification_granted', { amu_step: 4, amu_outcome: 'granted' }); },
+    // Pour les bancs : ce qui a été envoyé, sans toucher au réseau.
+    _id: ID,
+  };
+})();

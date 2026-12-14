@@ -938,6 +938,12 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
     app.use('/sponsors', express.static(path.join(siteRoot, 'sponsors'), files));
     app.get('/welcome.css', (req, res) => res.sendFile(path.join(siteRoot, 'welcome.css')));
     app.get('/welcome.js', (req, res) => res.sendFile(path.join(siteRoot, 'welcome.js')));
+    // En production, nginx sert ce fichier depuis le document root. L'aperçu
+    // doit le servir AUSSI, sinon le banc de mesure éprouverait une page
+    // d'accueil non instrumentée et conclurait à un défaut qui n'existe que
+    // dans l'aperçu.
+    app.get('/analytics.js', (req, res) =>
+      res.type('application/javascript').sendFile(path.join(siteRoot, 'analytics.js')));
     // The welcome page fills its hero from the API, so in a preview it shows
     // fixture agents and fixture posts. Someone sent a preview link could read
     // that as real community activity, so the preview says what it is, on the

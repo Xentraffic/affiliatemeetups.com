@@ -362,8 +362,22 @@ function installRelease(app, db) {
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'same-origin',
         'Cache-Control': 'no-store',
+        // LA MESURE ÉLARGIT LA CSP DE DEUX HÔTES NOMMÉS, et de rien d'autre.
+        //
+        // `script-src 'self'` interdisait gtag.js, donc /community n'était pas
+        // mesurable côté navigateur. Les deux ajouts sont EXPLICITES — un hôte
+        // pour le script, les points de collecte pour les requêtes — et
+        // 'unsafe-inline' n'apparaît toujours nulle part : notre amorce est un
+        // fichier servi en `self`, pas un <script> en ligne.
+        //
+        // ⚠️ C'est un élargissement d'une frontière de sécurité. Il est ici
+        // pour être relu, pas pour passer inaperçu.
         'Content-Security-Policy':
-          "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+          "default-src 'self'; " +
+          "script-src 'self' https://www.googletagmanager.com; " +
+          "style-src 'self'; img-src 'self' https:; " +
+          "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; " +
+          "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
       });
       if(process.env.COMMUNITY_BASE_PATH) res.set('X-Robots-Tag','noindex, nofollow');
       if (!req.path.startsWith(API)) return next();
@@ -447,6 +461,13 @@ function installRelease(app, db) {
   app.get('/community/favicon.ico', (req, res) => sendFavicon(res));
   app.get('/community/style.css', (req, res) =>
     res.sendFile(path.join(ROOT, 'style.css')),
+  );
+  // UN SEUL FICHIER pour les deux surfaces. L'accueil le charge depuis le
+  // document root ; /community le charge d'ici. Même source, donc aucune
+  // chance que les deux mesures divergent sans que personne ne le voie.
+  app.get('/community/analytics.js', (req, res) =>
+    res.type('application/javascript')
+      .sendFile(path.join(__dirname, '..', '..', '..', 'site', 'analytics.js')),
   );
   app.get('/community/app.js', (req, res) =>
     res.sendFile(path.join(ROOT, 'app.js')),
