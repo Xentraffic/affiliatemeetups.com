@@ -362,8 +362,24 @@ function installRelease(app, db) {
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'same-origin',
         'Cache-Control': 'no-store',
+        // LA MESURE ÉLARGIT LA CSP DE DEUX HÔTES NOMMÉS, et de rien d'autre.
+        //
+        // `script-src 'self'` interdisait gtag.js, donc /community n'était pas
+        // mesurable côté navigateur. Les deux ajouts sont EXPLICITES — un hôte
+        // pour le script, les points de collecte pour les requêtes — et
+        // 'unsafe-inline' n'apparaît toujours nulle part : notre amorce est un
+        // fichier servi en `self`, pas un <script> en ligne.
+        //
+        // ⚠️ C'est un élargissement d'une frontière de sécurité. Il est ici
+        // pour être relu, pas pour passer inaperçu.
         'Content-Security-Policy':
-          "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+          "default-src 'self'; " +
+          // DUKE, 14/12 : gratuit, et rien ici n'utilise <object> ni <embed>.
+          "object-src 'none'; " +
+          "script-src 'self' https://www.googletagmanager.com; " +
+          "style-src 'self'; img-src 'self' https:; " +
+          "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; " +
+          "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
       });
       if(process.env.COMMUNITY_BASE_PATH) res.set('X-Robots-Tag','noindex, nofollow');
       if (!req.path.startsWith(API)) return next();
@@ -448,6 +464,20 @@ function installRelease(app, db) {
   app.get('/community/style.css', (req, res) =>
     res.sendFile(path.join(ROOT, 'style.css')),
   );
+  // UN SEUL FICHIER pour les deux surfaces. L'accueil le charge depuis le
+  // document root ; /community le charge d'ici. Même source, donc aucune
+  // chance que les deux mesures divergent sans que personne ne le voie.
+  // DÉFENSE EN PROFONDEUR, suggérée par DUKE le 14/12. Le module refuse déjà
+  // de s'exécuter hors de `affiliatemeetups.com` ; sur un STAGING — reconnu à
+  // son préfixe d'URL — on ne le sert même pas. On ne peut pas conditionner
+  // cela à `NODE_ENV`, parce que l'aperçu qui sert à ÉPROUVER la mesure
+  // tourne précisément en développement : la condition serait alors un banc
+  // qui ne mesure rien, c'est-à-dire pas un banc.
+  app.get('/community/analytics.js', (req, res) => {
+    if (process.env.COMMUNITY_BASE_PATH) return res.sendStatus(404);
+    return res.type('application/javascript')
+      .sendFile(path.join(__dirname, '..', '..', '..', 'site', 'analytics.js'));
+  });
   app.get('/community/app.js', (req, res) =>
     res.sendFile(path.join(ROOT, 'app.js')),
   );

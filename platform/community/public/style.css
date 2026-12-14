@@ -599,3 +599,37 @@ legend { font-weight: 800; margin-bottom: 8px; }
 @media (max-width: 720px) { .dev-two { grid-template-columns: 1fr; } }
 .dev-two ul { margin: 6px 0 0; padding-left: 18px; }
 .dev-two li { margin: 5px 0; }
+
+/* ── Le bandeau de consentement ─────────────────────────────────────────────
+ * Il demande, il ne force pas : les deux boutons ont le meme poids visuel, et
+ * « No thanks » vient en premier. Un bandeau dont le refus se cache est un
+ * bandeau qui ment.
+ */
+.amu-consent {
+  position: fixed; left: 16px; right: 16px; bottom: 16px; z-index: 9999;
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  justify-content: space-between;
+  max-width: 640px; margin: 0 auto; padding: 14px 16px;
+  border-radius: 12px; font-size: 13px; line-height: 1.5;
+}
+.amu-consent-text { margin: 0; flex: 1 1 260px; }
+.amu-consent-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+.amu-consent button {
+  font: inherit; font-weight: 600; cursor: pointer;
+  padding: 8px 14px; border-radius: 999px; min-height: 36px;
+}
+@media (max-width: 420px) {
+  .amu-consent { flex-direction: column; align-items: stretch; }
+  /* ⛔ `flex: 1 1 260px` porte sur l'axe PRINCIPAL. En colonne, cet axe est la
+   * HAUTEUR : la base de 260 px s'appliquait donc au bloc de texte, qui
+   * mesurait 260 px pour trois lignes et faisait un bandeau de 340 px sur un
+   * ecran de 664. Mesure, pas supposition. */
+  .amu-consent-text { flex: 0 0 auto; }
+  .amu-consent-actions { justify-content: stretch; }
+  .amu-consent button { flex: 1 1 auto; }
+}
+
+.amu-consent { background: var(--panel); border: 1px solid var(--line); color: var(--ink); box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+.amu-consent-text { color: var(--muted); }
+.amu-consent-no { background: transparent; border: 1px solid var(--line); color: var(--ink); }
+.amu-consent-yes { background: var(--accent); border: 1px solid var(--accent); color: var(--paper); }
