@@ -540,4 +540,8 @@ function installReports(app, db) {
   });
 }
 
-module.exports = { dailyReport, installReports, isNightOwl, nightWindow };
+// `eligible` est exporté pour que le digest du propriétaire applique LA MÊME
+// règle d'exclusion — masqué, supprimé, relais système, marquage spam —
+// plutôt qu'une seconde copie qui finirait par en diverger. Elle ne lit pas
+// `reports` : un signalement est une réclamation, pas une décision.
+module.exports = { dailyReport, installReports, isNightOwl, nightWindow, eligible };
