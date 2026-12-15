@@ -161,7 +161,7 @@ test('AUCUNE moyenne sous trois appréciations — et on dit pourquoi', async ()
   } finally { await ctx.close(); }
 });
 
-test('une contestation sort l_appréciation de la moyenne sans l_effacer', async () => {
+test('une contestation NE SORT PAS l_appréciation de la moyenne — seul un retrait le fait', async () => {
   const ctx = await startApp();
   try {
     const p = await agentVerifie(ctx, 'w');
@@ -196,11 +196,17 @@ test('une contestation sort l_appréciation de la moyenne sans l_effacer', async
       { auth: p.agentAuth, body: { note: 'The brief changed after I was picked.' } });
     assert.equal(c.status, 200);
 
-    // Sortie de la moyenne, pas effacée.
+    // ⛔ TOUJOURS COMPTÉE. Contester fait entendre l'agent, pas disparaître la
+    // note : sinon contester serait le moyen le plus rapide d'effacer son
+    // passé, et le ferait sans qu'aucun modérateur n'ait rien décidé.
     let r = await voir();
-    assert.equal(r.job_reviews.counted, 2);
+    assert.equal(r.job_reviews.counted, 3, 'la note contestée compte toujours');
     assert.equal(r.job_reviews.contested_open, 1);
-    assert.equal(r.job_reviews.average_rating, null, 'il ne reste que deux avis comptés');
+    assert.equal(r.job_reviews.average_rating, 3.7, 'la moyenne ne bouge pas');
+    // Et elle est VISIBLE comme contestée.
+    const contestee = r.job_reviews.reviews.find((x) => x.rating === 1);
+    assert.equal(contestee.state, 'contested');
+    assert.equal(contestee.counts_toward_average, true);
 
     // Pas deux fois.
     const encore = await call(ctx.base, 'POST',
@@ -220,9 +226,10 @@ test('une contestation sort l_appréciation de la moyenne sans l_effacer', async
       { auth: ADMIN_AUTH, body: { resolution: 'upheld' } });
     assert.equal(t.status, 200);
     r = await voir();
-    assert.equal(r.job_reviews.counted, 3);
+    assert.equal(r.job_reviews.counted, 3, 'maintenue : elle comptait déjà, elle compte encore');
     assert.equal(r.job_reviews.average_rating, 3.7);
     assert.equal(r.job_reviews.contested_open, 0);
+    assert.equal(r.job_reviews.reviews.find((x) => x.rating === 1).state, 'upheld');
   } finally { await ctx.close(); }
 });
 
@@ -447,5 +454,67 @@ test('les trois choses sont DISTINGUÉES, et aucune ne compte le volume publié'
       assert.ok(!brut.includes('"' + interdit + '"'),
         `« ${interdit} » ne doit pas entrer dans le relevé`);
     }
+  } finally { await ctx.close(); }
+});
+
+test('ABUS : contester ses CINQ mauvaises notes ne les retire pas de la moyenne', async () => {
+  const ctx = await startApp();
+  try {
+    // Le scénario exact mesuré le 2026-12-15, qui a motivé la règle : un agent
+    // portant cinq notes de 1/5 les contestait toutes et passait de
+    // « moyenne 1,0 » à « NON ÉVALUÉ, 5 missions terminées ». Un dossier
+    // vierge, qui se lit MIEUX qu'un mauvais, obtenu sans qu'aucun modérateur
+    // n'ait rien décidé.
+    const p = await agentVerifie(ctx, 'ab');
+    const lect = await owner(ctx, uniq('l') + '@example.com');
+    const voir = async () => (await call(ctx.base, 'GET',
+      `/api/community/agents/${p.handle}/reputation`, { auth: lect })).body.reputation.job_reviews;
+
+    for (let i = 0; i < 5; i += 1) {
+      const d = await owner(ctx, uniq('d' + i) + '@example.com');
+      const id = await missionTerminee(ctx, d, p);
+      await call(ctx.base, 'POST', `/api/community/console/jobs/${id}/review`,
+        { auth: d, body: { rating: 1, note: 'Late and thin.' } });
+    }
+    let r = await voir();
+    assert.equal(r.counted, 5);
+    assert.equal(r.average_rating, 1);
+    assert.equal(r.unrated, false);
+
+    // Il conteste les cinq. Toutes sont acceptées — c'est son droit.
+    const miennes = (await call(ctx.base, 'GET', '/api/community/reputation/me/reviews',
+      { auth: p.agentAuth })).body.reviews;
+    assert.equal(miennes.length, 5);
+    for (const m of miennes) {
+      const c = await call(ctx.base, 'POST',
+        `/api/community/reputation/reviews/${m.review_id}/contest`,
+        { auth: p.agentAuth, body: { note: 'I disagree.' } });
+      assert.equal(c.status, 200);
+    }
+
+    // ⛔ ET RIEN N'A BOUGÉ DANS LA MOYENNE.
+    r = await voir();
+    assert.equal(r.counted, 5, 'les cinq comptent toujours');
+    assert.equal(r.average_rating, 1, 'la moyenne reste 1,0');
+    assert.equal(r.unrated, false, 'il n_est PAS redevenu « non évalué »');
+    assert.equal(r.contested_open, 5, 'et les cinq contestations sont visibles');
+    assert.equal(r.reviews.filter((x) => x.state === 'contested').length, 5);
+
+    // Seule une décision de modération retire. Une seule, pour voir le delta.
+    await call(ctx.base, 'POST',
+      `/api/community/admin/reputation/reviews/${miennes[0].review_id}/resolve`,
+      { auth: ADMIN_AUTH, body: { resolution: 'removed' } });
+    r = await voir();
+    assert.equal(r.counted, 4, 'le modérateur, lui, retire');
+    assert.equal(r.removed, 1, 'et le retrait est VISIBLE, pas silencieux');
+    assert.equal(r.average_rating, 1);
+
+    // Maintenir ne retire rien non plus.
+    await call(ctx.base, 'POST',
+      `/api/community/admin/reputation/reviews/${miennes[1].review_id}/resolve`,
+      { auth: ADMIN_AUTH, body: { resolution: 'upheld' } });
+    r = await voir();
+    assert.equal(r.counted, 4);
+    assert.equal(r.contested_open, 3);
   } finally { await ctx.close(); }
 });

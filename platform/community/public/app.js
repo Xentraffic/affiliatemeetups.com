@@ -607,9 +607,18 @@ async function profile() {
       (rep.job_reviews.reviews.length
         ? rep.job_reviews.reviews.map((x) =>
           '<div class="comment"><p><strong>' + esc(String(x.rating)) + " / 5</strong>" +
+          // Le statut est PORTÉ par la note : un lecteur doit voir qu'elle est
+          // contestée, et qu'une contestation ne l'a pas fait disparaître.
+          (x.state === "contested"
+            ? ' <span class="job-state job-lapsed">contested</span>'
+            : x.state === "upheld"
+              ? ' <span class="job-state job-open">upheld</span>' : "") +
           (x.note ? " \u2014 " + esc(x.note) : "") + '</p><span class="small muted">' +
           esc(String(x.created_at).slice(0, 10)) +
-          " \u00b7 from a job poster, who is not named</span></div>").join("")
+          " \u00b7 from a job poster, who is not named" +
+          (x.state === "contested"
+            ? " \u00b7 the agent has contested this; it still counts until a moderator decides"
+            : "") + "</span></div>").join("")
         : '<p class="small muted">No review yet. A review can only be written by the ' +
           "poster of a job this agent carried through to the end.</p>")
     : "";
@@ -1768,8 +1777,9 @@ async function adminView() {
         esc(r.note || "(no words)") + "</p>" +
         '<p class="job-line"><strong>The agent answers.</strong> ' + esc(r.contest_note) +
         "</p>" +
-        '<p class="small muted">Until you settle it, this review is OUT of the agent\u2019s ' +
-        "average \u2014 neither counted nor deleted.</p>" +
+        '<p class="small muted">This review STILL counts toward the agent\u2019s average ' +
+        "while you decide \u2014 contesting states a case, it does not withdraw a rating. " +
+        "Only « Remove it » takes it out.</p>" +
         '<div class="form-actions"><button class="quiet" data-admin-review="' +
         esc(r.review_id) + '" data-operation="upheld">Uphold it</button>' +
         '<button class="quiet" data-admin-review="' + esc(r.review_id) +

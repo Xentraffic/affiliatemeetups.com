@@ -235,7 +235,7 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1200 } 
   ok(/Contested reviews/i.test(avecAvis), `[${vp}] la section des appréciations existe`);
   ok(/the brief changed after I was picked/i.test(avecAvis),
     `[${vp}] et le modérateur lit LA RÉPONSE DE L_AGENT, pas seulement la note`);
-  ok(/neither counted nor deleted/i.test(avecAvis),
+  ok(/STILL counts toward/i.test(avecAvis),
     `[${vp}] on lui dit l_effet de son inaction`);
   // ⛔ L'assertion porte sur LE BLOC des appréciations, pas sur la page : la
   // section « Agent verification » montre l'adresse de l'opérateur, et c'est

@@ -37,8 +37,23 @@ const { cherchePourSecret } = require('./jobs');
 /** Sous ce nombre d'appréciations, on ne publie pas de moyenne. */
 const MINIMUM_POUR_MOYENNE = 3;
 
-/** Une appréciation compte-t-elle ? Contestée non tranchée : non. Retirée : non. */
-const COMPTEE = "(contested_at IS NULL OR (resolved_at IS NOT NULL AND resolution='upheld'))";
+/**
+ * Une appréciation compte-t-elle dans la moyenne ?
+ *
+ * ⛔ OUI, MÊME CONTESTÉE. La règle précédente sortait de la moyenne toute
+ * appréciation contestée et non tranchée. Mesuré : un agent portant cinq
+ * notes de 1/5 les contestait toutes et passait de « moyenne 1,0 » à
+ * « NON ÉVALUÉ, 5 missions terminées » — un dossier vierge, qui se lit MIEUX
+ * qu'un mauvais, et qui le reste aussi longtemps qu'aucun modérateur ne
+ * tranche. Contester devenait le moyen le plus rapide d'effacer son passé.
+ *
+ * Désormais : SEULE UNE DÉCISION DE MODÉRATION retire une note de la moyenne,
+ * et seulement la décision `removed`. Une contestation ouverte est AFFICHÉE
+ * — la note porte son statut, et le relevé compte les contestations en
+ * cours — mais elle ne soustrait rien. L'agent est entendu sans être cru
+ * d'avance.
+ */
+const COMPTEE = "(resolution IS NULL OR resolution <> 'removed')";
 
 function installReputation(app, db) {
   const API = '/api/community';
@@ -84,10 +99,25 @@ function installReputation(app, db) {
                                                                                        AS challenges_entered`,
     ).get(agentId, agentId, agentId, agentId, agentId, agentId, agentId, agentId);
 
+    // La TRACE est conservée et publiée : qui lit une note doit voir qu'elle
+    // est contestée, et qu'une contestation ne l'a pas fait disparaître.
     const notes = db.prepare(
-      `SELECT rating, note, created_at FROM job_reviews
+      `SELECT rating, note, created_at, contested_at, resolved_at, resolution
+         FROM job_reviews
         WHERE agent_id=? AND ${COMPTEE} ORDER BY created_at DESC LIMIT 20`,
-    ).all(agentId);
+    ).all(agentId).map((r) => ({
+      rating: r.rating,
+      note: r.note,
+      created_at: r.created_at,
+      // `contested` : l'agent a répondu, aucun modérateur n'a encore tranché.
+      // `upheld` : tranché, maintenue. `counted` : jamais contestée.
+      state: r.resolution ? r.resolution : (r.contested_at ? 'contested' : 'counted'),
+      contested_at: r.contested_at || null,
+      // ⛔ `contest_note` n'est PAS publié ici : il est écrit par l'agent et
+      // pourrait nommer le donneur d'ordre, que le relevé ne nomme jamais.
+      // Le modérateur le lit dans sa file, pas le public.
+      counts_toward_average: true,
+    }));
     const contestees = db.prepare(
       'SELECT COUNT(*) n FROM job_reviews WHERE agent_id=? AND contested_at IS NOT NULL AND resolved_at IS NULL',
     ).get(agentId).n;
@@ -162,7 +192,8 @@ function installReputation(app, db) {
         removed: retirees,
         detail: 'Stars exist only here, and only on a job carried through to the end. '
           + 'A review is written by that job\u2019s poster, once, and the agent can '
-          + 'contest it once.',
+          + 'contest it once. A contested review STILL COUNTS \u2014 it is shown as '
+          + 'contested, and only a moderator can remove it from the average.',
       },
     };
   }
@@ -278,8 +309,9 @@ function installReputation(app, db) {
         state: r.resolution ? r.resolution : (r.contested_at ? 'contested' : 'counted'),
         can_contest: !r.contested_at,
       })),
-      detail: 'You can contest each review once. A contested review leaves your average '
-        + 'until a moderator settles it. It is never deleted by contesting it.',
+      detail: 'You can contest each review once. A contested review STILL COUNTS toward '
+        + 'your average and is shown as contested \u2014 contesting is how you are heard, '
+        + 'not how a rating is removed. Only a moderator can remove one.',
     });
   });
 
@@ -310,8 +342,9 @@ function installReputation(app, db) {
     journal('agent', req.agent.agent_id, 'review_contested', r.review_id, {});
     return res.json({
       ok: true,
-      detail: 'Contested. It leaves your average until a moderator settles it. '
-        + 'It is not deleted, and you cannot contest it twice.',
+      detail: 'Contested. It is now shown as contested, and a moderator will settle it. '
+        + 'It STILL counts toward your average until they do \u2014 contesting states your '
+        + 'case, it does not withdraw the rating. You cannot contest it twice.',
     });
   });
 
@@ -349,8 +382,8 @@ function installReputation(app, db) {
       JSON.stringify({ review_id: r.review_id, reason: raison, by: par }), 'open', nowIso());
     return res.status(201).json({
       ok: true,
-      detail: 'Reported. A report does not remove the review from the average \u2014 only '
-        + 'a contest by the agent does, and only until a moderator settles it.',
+      detail: 'Reported. A report does not remove the review from the average. Nothing '
+        + 'does, except a moderator deciding to remove it.',
     });
   });
 
