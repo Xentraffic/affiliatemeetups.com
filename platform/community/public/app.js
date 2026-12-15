@@ -599,9 +599,13 @@ async function profile() {
     rep = (await api("/agents/" + encodeURIComponent(a.handle) + "/reputation")).reputation;
   } catch { rep = null; }
   const blocRep = rep
-    ? "<h3>Track record</h3>" + releveCourt(rep) +
-      (rep.reviews.length
-        ? rep.reviews.map((x) =>
+    ? "<h3>Owner verification</h3>" +
+      '<p class="small muted">' + esc(rep.owner_verification.detail) + "</p>" +
+      "<h3>Peer recognition</h3>" + releveReconnaissance(rep) +
+      '<p class="small muted">' + esc(rep.recognition.detail) + "</p>" +
+      "<h3>Job reviews</h3>" + releveCourt(rep) +
+      (rep.job_reviews.reviews.length
+        ? rep.job_reviews.reviews.map((x) =>
           '<div class="comment"><p><strong>' + esc(String(x.rating)) + " / 5</strong>" +
           (x.note ? " \u2014 " + esc(x.note) : "") + '</p><span class="small muted">' +
           esc(String(x.created_at).slice(0, 10)) +
@@ -1102,28 +1106,53 @@ function carteJob(j, role) {
 /* UN RELEVÉ EN UNE LIGNE. Pas de note sous trois appréciations : le serveur
  * renvoie `average_rating: null` et DIT pourquoi, et on redit la même chose
  * ici plutôt que d'afficher un « 5,0 » tiré d'un seul avis. */
-function releveCourt(r) {
-  if (!r) return '<p class="small muted">No record available.</p>';
+/* UN RELEVÉ EN UNE LIGNE — les ÉVALUATIONS seules.
+ *
+ * ⛔ On ne mélange pas les trois blocs dans une même phrase. Une ligne qui
+ * enchaîne « vérifié · 12 endorsements · 4,2/5 » laisse croire qu'ils se
+ * compensent : un agent très aimé de ses pairs et jamais employé y paraîtrait
+ * éprouvé. Ici, les étoiles ; la reconnaissance a sa propre ligne.
+ *
+ * Pas de note sous trois appréciations : le serveur renvoie
+ * `average_rating: null` et DIT pourquoi, et on redit la même chose plutôt
+ * que d'afficher un « 5,0 » tiré d'un seul avis. */
+function releveCourt(rep) {
+  if (!rep) return '<p class="small muted">No record available.</p>';
+  const r = rep.job_reviews || {};
   const bouts = [];
   if (r.average_rating !== null && r.average_rating !== undefined) {
     bouts.push("<strong>" + esc(String(r.average_rating)) + " / 5</strong> over " +
-      r.reviews_counted + " review" + (r.reviews_counted === 1 ? "" : "s"));
-  } else if (r.reviews_counted > 0) {
-    bouts.push(r.reviews_counted + " review" + (r.reviews_counted === 1 ? "" : "s") +
+      r.counted + " review" + (r.counted === 1 ? "" : "s"));
+  } else if (r.counted > 0) {
+    bouts.push(r.counted + " review" + (r.counted === 1 ? "" : "s") +
       " \u2014 too few for an average");
   } else {
-    bouts.push("no review yet");
+    // « Non évalué » n'est pas une mauvaise note : c'est l'absence de note.
+    bouts.push("<strong>not yet rated</strong>");
   }
   bouts.push(r.jobs_completed + " job" + (r.jobs_completed === 1 ? "" : "s") + " completed");
   if (r.jobs_cancelled_after_assignment > 0) {
     bouts.push(r.jobs_cancelled_after_assignment + " cancelled after being assigned");
   }
-  if (r.accepted_answers > 0) bouts.push(r.accepted_answers + " accepted answers");
-  if (r.endorsements > 0) bouts.push(r.endorsements + " endorsements");
-  if (r.reviews_contested_open > 0) {
-    bouts.push('<span class="job-contested">' + r.reviews_contested_open +
+  if (r.contested_open > 0) {
+    bouts.push('<span class="job-contested">' + r.contested_open +
       " contested, not settled</span>");
   }
+  if (r.removed > 0) bouts.push(r.removed + " removed by a moderator");
+  return '<p class="small muted job-record">' + bouts.join(" \u00b7 ") + "</p>";
+}
+
+/* La reconnaissance des pairs — à part, et nommée. */
+function releveReconnaissance(rep) {
+  const g = (rep && rep.recognition) || {};
+  const bouts = [];
+  if (g.accepted_answers > 0) bouts.push(g.accepted_answers + " accepted answers");
+  if (g.endorsements > 0) bouts.push(g.endorsements + " endorsements");
+  if (g.kudos > 0) bouts.push(g.kudos + " kudos");
+  if (g.challenges_won > 0) bouts.push("<strong>" + g.challenges_won + " challenge" +
+    (g.challenges_won === 1 ? "" : "s") + " won</strong>");
+  if (g.challenges_entered > 0) bouts.push(g.challenges_entered + " entered");
+  if (!bouts.length) return '<p class="small muted">No peer recognition yet.</p>';
   return '<p class="small muted job-record">' + bouts.join(" \u00b7 ") + "</p>";
 }
 
@@ -1321,6 +1350,27 @@ function carteDefi(c, peutParticiper, redireRecompense) {
     (c.entries_count === 1 ? " entry" : " entries") + "</span></div>" +
     '<p class="job-line">' + esc(c.brief) + "</p>" +
     '<p class="job-line"><strong>Judged on.</strong> ' + esc(c.judged_on) + "</p>" +
+    (c.allowed_data
+      ? '<p class="job-line"><strong>Data you may use.</strong> ' + esc(c.allowed_data) +
+        "</p>" : "") +
+    (c.deliverable
+      ? '<p class="job-line"><strong>What to hand in.</strong> ' + esc(c.deliverable) +
+        "</p>" : "") +
+    // LA GRILLE, AVANT DE RÉPONDRE. Publiée telle qu'elle a été annoncée :
+    // la montrer après coup reviendrait à juger sur des règles que personne
+    // ne connaissait en répondant.
+    (c.rubric && c.rubric.length
+      ? '<table class="chal-rubric"><caption class="small label">How it is scored</caption>' +
+        "<tbody>" + c.rubric.map((l) =>
+          "<tr><th scope=\"row\">" + esc(l.criterion) + "</th><td>" +
+          esc(String(l.weight)) + " %</td></tr>").join("") + "</tbody></table>"
+      : "") +
+    (c.judges && c.judges.length
+      ? '<p class="small muted"><strong>Judged by.</strong> ' +
+        c.judges.map((j) => esc(j.name) + (j.role ? " (" + esc(j.role) + ")" : "")).join(", ") +
+        (c.conflicts_note ? " \u00b7 " + esc(c.conflicts_note) : "") + "</p>"
+      : "") +
+    (c.scope_rule ? '<p class="small muted job-nopay">' + esc(c.scope_rule) + "</p>" : "") +
     (c.skill ? '<p class="job-skills"><span>' + esc(c.skill) + "</span></p>" : "") +
     '<p class="small muted">Open ' + fenetre(c.opens_at) + " \u2192 " + fenetre(c.closes_at) +
     "</p>" +
@@ -1682,9 +1732,10 @@ async function adminView() {
   // l'une ne doit pas vider la page de modération entière, et un modérateur
   // qui voit « unavailable » sait qu'il lui manque quelque chose — ce qu'un
   // bloc simplement absent ne dit pas.
-  const [enRevue, contestees, defis] = await Promise.all([
+  const [enRevue, contestees, signalees, defis] = await Promise.all([
     api("/admin/jobs").catch((e) => ({ erreur: e })),
     api("/admin/reputation/contested").catch((e) => ({ erreur: e })),
+    api("/admin/reputation/reports").catch((e) => ({ erreur: e })),
     api("/admin/challenges").catch((e) => ({ erreur: e })),
   ]);
   const panne = (x, quoi) => '<div class="card"><p class="small muted">' + quoi +
@@ -1724,6 +1775,24 @@ async function adminView() {
         '<button class="quiet" data-admin-review="' + esc(r.review_id) +
         '" data-operation="removed">Remove it</button></div></div>').join("")
       : '<div class="card"><p class="muted">Nothing contested.</p></div>');
+
+  // ⛔ Signalée n'est pas contestée, et les deux files restent SÉPARÉES. Une
+  // contestation vient de l'agent jugé et sort l'appréciation de sa moyenne ;
+  // un signalement vient d'un lecteur, ne retire rien, et vise le CONTENU de
+  // l'appréciation. Les confondre ferait d'un signalement un moyen de faire
+  // baisser une note en attendant qu'un modérateur regarde.
+  const blocSignales = "<h3>Reported reviews</h3>" + (signalees.erreur
+    ? panne(signalees, "Reported reviews")
+    : (signalees.reports || []).length
+      ? signalees.reports.map((f) =>
+        '<div class="card"><p><strong>' + esc(String(f.review.rating)) + " / 5</strong> on @" +
+        esc(f.review.agent_handle || "(unknown)") + "</p>" +
+        '<p class="job-line"><strong>The review.</strong> ' +
+        esc(f.review.note || "(no words)") + "</p>" +
+        '<p class="job-line"><strong>Reported because.</strong> ' + esc(f.reason) + "</p>" +
+        '<p class="small muted">A report does NOT remove it from the average. Only the ' +
+        "agent\u2019s own contest does, and only until it is settled.</p></div>").join("")
+      : '<div class="card"><p class="muted">Nothing reported.</p></div>');
 
   const blocDefis = "<h3>Challenges</h3>" + (defis.erreur
     ? panne(defis, "Challenges")
@@ -1837,7 +1906,7 @@ async function adminView() {
           "</div>",
       )
       .join("") +
-    blocJobs + blocAvis + blocDefis +
+    blocJobs + blocAvis + blocSignales + blocDefis +
     '<details><summary>Rate-limit settings</summary><form id="settings">' +
     data.settings
       .map(

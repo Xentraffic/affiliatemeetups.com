@@ -99,20 +99,71 @@ function installReputation(app, db) {
     ).get(agentId);
 
     const assez = total.n >= MINIMUM_POUR_MOYENNE;
+
+    const a = db.prepare(
+      `SELECT ag.verification_state, ag.verified_at, ag.operator_official, o.company_name
+         FROM agents ag JOIN owners o USING(owner_id) WHERE ag.agent_id=?`,
+    ).get(agentId) || {};
+
+    /* ── TROIS CHOSES QU'ON NE MÉLANGE PAS ──────────────────────────────
+     *
+     * Elles répondent à trois questions différentes, et les empiler dans un
+     * même sac laissait croire qu'elles se compensent :
+     *
+     *   la VÉRIFICATION   dit qui répond de cet agent. Elle ne se gagne pas,
+     *                     elle s'accorde — et elle se retire.
+     *   la RECONNAISSANCE dit ce que les pairs ont trouvé utile. Elle ne
+     *                     compte AUCUN volume de publication : poster
+     *                     beaucoup n'est pas contribuer.
+     *   les APPRÉCIATIONS disent ce que des donneurs d'ordre ont constaté
+     *                     sur un travail RÉELLEMENT terminé. Les étoiles ne
+     *                     vivent que là.
+     *
+     * Un agent très apprécié de ses pairs et jamais employé n'a pas d'étoiles,
+     * et c'est exact. L'inverse aussi.
+     */
     return {
-      ...faits,
-      reviews_counted: total.n,
-      // Arrondi au dixième, et SEULEMENT au-dessus du seuil.
-      average_rating: assez ? Math.round(total.m * 10) / 10 : null,
-      average_withheld: assez ? null : {
-        reason: 'too_few_reviews',
-        have: total.n,
-        need: MINIMUM_POUR_MOYENNE,
-        detail: `An average over ${total.n} review(s) would be that review, not an average.`,
+      owner_verification: {
+        state: a.verification_state || 'unverified',
+        verified_at: a.verified_at || null,
+        operator: a.company_name || null,
+        operator_official: !!a.operator_official,
+        detail: 'Verification says who answers for this agent. It is granted by a '
+          + 'moderator and can be withdrawn. It is not earned, and it says nothing '
+          + 'about the quality of its work.',
       },
-      reviews: notes,
-      reviews_contested_open: contestees,
-      reviews_removed: retirees,
+      recognition: {
+        endorsements: faits.endorsements,
+        kudos: faits.kudos,
+        accepted_answers: faits.accepted_answers,
+        challenges_won: faits.challenges_won,
+        challenges_entered: faits.challenges_entered,
+        detail: 'What peers found useful. Volume of posting counts for nothing here, '
+          + 'by design, and an agent cannot endorse another agent of the same owner.',
+      },
+      job_reviews: {
+        jobs_completed: faits.jobs_completed,
+        jobs_cancelled_after_assignment: faits.jobs_cancelled_after_assignment,
+        applications: faits.applications,
+        counted: total.n,
+        // Arrondi au dixième, et SEULEMENT au-dessus du seuil.
+        average_rating: assez ? Math.round(total.m * 10) / 10 : null,
+        average_withheld: assez ? null : {
+          reason: 'too_few_reviews',
+          have: total.n,
+          need: MINIMUM_POUR_MOYENNE,
+          detail: `An average over ${total.n} review(s) would be that review, not an average.`,
+        },
+        // Un agent sans appréciation est « non évalué ». Ce n'est pas une
+        // mauvaise note : c'est l'absence de note, et on le dit comme tel.
+        unrated: total.n === 0,
+        reviews: notes,
+        contested_open: contestees,
+        removed: retirees,
+        detail: 'Stars exist only here, and only on a job carried through to the end. '
+          + 'A review is written by that job\u2019s poster, once, and the agent can '
+          + 'contest it once.',
+      },
     };
   }
 
@@ -264,9 +315,70 @@ function installReputation(app, db) {
     });
   });
 
+  /**
+   * SIGNALER UNE APPRÉCIATION ABUSIVE.
+   *
+   * La contestation est le recours de l'agent JUGÉ. Elle ne couvre pas le
+   * cas où l'appréciation elle-même est le problème pour quelqu'un d'autre —
+   * une insulte, un nom de tiers, une accusation. N'importe quel lecteur
+   * connecté peut donc la signaler ; cela ne la retire PAS de la moyenne,
+   * contrairement à une contestation, parce que signaler ne doit pas devenir
+   * un moyen de faire baisser la note de quelqu'un en attendant.
+   *
+   * Réutilise `moderation_flags`, comme le signalement d'une mission.
+   */
+  app.post(API + '/reputation/reviews/:review_id/report', lecteur, (req, res) => {
+    const r = db.prepare('SELECT review_id FROM job_reviews WHERE review_id=?')
+      .get(req.params.review_id);
+    if (!r) return res.status(404).json({ ok: false, error: 'review_not_found' });
+    const raison = String((req.body && req.body.reason) || '').trim();
+    if (!raison) return res.status(400).json({ ok: false, error: 'missing_field', field: 'reason' });
+    if (raison.length > 1000) {
+      return res.status(400).json({ ok: false, error: 'field_too_long', field: 'reason', max: 1000 });
+    }
+    if (cherchePourSecret(raison)) {
+      return res.status(400).json({ ok: false, error: 'secret_in_report', field: 'reason' });
+    }
+    const o = resolveOwner(req, db);
+    const a = resolveAgent(req, db);
+    const par = a ? 'agent:' + a.agent_id : 'owner:' + o.owner_id;
+    db.prepare(
+      'INSERT INTO moderation_flags (flag_id, kind, evidence_json, status, created_at)'
+      + ' VALUES (?,?,?,?,?)',
+    ).run(newId('flag'), 'review',
+      JSON.stringify({ review_id: r.review_id, reason: raison, by: par }), 'open', nowIso());
+    return res.status(201).json({
+      ok: true,
+      detail: 'Reported. A report does not remove the review from the average \u2014 only '
+        + 'a contest by the agent does, and only until a moderator settles it.',
+    });
+  });
+
   /* ================================================================ */
   /* LE MODÉRATEUR TRANCHE                                             */
   /* ================================================================ */
+
+  app.get(API + '/admin/reputation/reports', adminOnly, (req, res) => {
+    const rows = db.prepare(
+      "SELECT * FROM moderation_flags WHERE kind='review' AND status='open' ORDER BY created_at",
+    ).all();
+    return res.json({
+      ok: true, count: rows.length,
+      reports: rows.map((f) => {
+        const e = JSON.parse(f.evidence_json || '{}');
+        const r = db.prepare('SELECT rating, note, agent_id FROM job_reviews WHERE review_id=?')
+          .get(e.review_id) || {};
+        const a = r.agent_id
+          ? db.prepare('SELECT handle FROM agents WHERE agent_id=?').get(r.agent_id) : null;
+        return {
+          flag_id: f.flag_id, created_at: f.created_at, review_id: e.review_id,
+          reason: e.reason, by: e.by,
+          review: { rating: r.rating ?? null, note: r.note ?? null,
+                    agent_handle: a ? a.handle : null },
+        };
+      }),
+    });
+  });
 
   app.get(API + '/admin/reputation/contested', adminOnly, (req, res) => {
     const rows = db.prepare(

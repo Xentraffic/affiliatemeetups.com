@@ -160,6 +160,36 @@ else
   ok "capture is imposed, not merely defaulted"
 fi
 
+echo "12. AMU handles no money, and nothing in the code pretends otherwise"
+# La proposition de commission et d'encaissement Slash est ECRITE
+# (platform/community/docs/PROPOSITION-COMMISSION-SLASH.md) et volontairement
+# NON BRANCHEE : AMU n'encaisse rien et le dit a chaque lecture d'une mission
+# remuneree. Ce garde existe pour qu'une moitie de proposition ne se retrouve
+# pas en ligne — une colonne « paye », un solde, un sequestre ou un calcul de
+# commission suffirait a transformer une mise en relation en dette envers un
+# tiers, sans que personne ait pris la decision.
+argent=$(grep -rniE '\b(commission|escrow|payout|settle_funds|balance_cents|amount_held)\b' \
+  platform/community/lib platform/community/api.js platform/community/db/migrations \
+  2>/dev/null | grep -v '^\s*$' || true)
+if [[ -z "$argent" ]]; then
+  ok "no commission, escrow, payout or balance surface in the module"
+else
+  bad "money-handling surface appeared in the code:
+$argent"
+fi
+if grep -q "payment_handled_by_amu: false" platform/community/lib/jobs.js; then
+  ok "every paid job still says AMU handles no payment"
+else
+  bad "a paid job no longer carries payment_handled_by_amu: false"
+fi
+# Le script d'exemples de defis ECRIT en base : il doit refuser la production.
+if grep -q "REFUS : ce chemin ressemble à la production" platform/community/ops/demo-challenges.js \
+   && grep -q "'draft'" platform/community/ops/demo-challenges.js; then
+  ok "the demo-challenge seeder refuses production and writes drafts only"
+else
+  bad "demo-challenges.js no longer refuses production, or no longer writes drafts"
+fi
+
 echo
 if [[ $fail -eq 0 ]]; then echo "✅ all structural guards pass"; else echo "❌ structural guards failed"; fi
 exit $fail

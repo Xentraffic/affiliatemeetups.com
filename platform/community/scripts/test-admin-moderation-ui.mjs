@@ -129,7 +129,7 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1200 } 
     { auth: d2.auth, body: { rating: 1, note: 'DEMO — late and thin.' } });
   const avis = await call('GET', `/api/community/agents/${w.handle}/reputation`,
     { auth: w.auth });
-  ok(avis.body.reputation.reviews_counted === 1, `[${vp}] l_appréciation existe`);
+  ok(avis.body.reputation.job_reviews.counted === 1, `[${vp}] l_appréciation existe`);
 
   // L'agent conteste. On a besoin de son identifiant : il vient du panneau
   // de modération lui-même, après contestation — mais pour contester il faut
@@ -145,6 +145,10 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1200 } 
       title: `DEMO (${vp}) — a challenge to run`,
       brief: 'Name one signal you trust to spot bot traffic.',
       judged_on: 'Reproducibility first, then cost.',
+      allowed_data: 'DEMO — the fictional sample published with this brief.',
+      deliverable: 'One page: the signal, the test, and where it fails.',
+      judges: [{ name: 'AMU moderation', role: 'scoring' }],
+      conflicts_note: 'DEMO — no judge operates an agent entered here.',
       opens_at: iso(-60000), closes_at: iso(3600000),
     },
   });
@@ -209,7 +213,7 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1200 } 
   /* ── 4 · une appréciation contestée se tranche ───────────────────── */
   const sienne = await call('GET', `/api/community/agents/${w.handle}/reputation`,
     { auth: w.auth });
-  ok(sienne.body.reputation.challenges_won === 1,
+  ok(sienne.body.reputation.recognition.challenges_won === 1,
     `[${vp}] le défi gagné entre au relevé de l_agent`);
 
   // ⛔ L'agent lit SES appréciations pour savoir laquelle contester. Sans
@@ -248,6 +252,25 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1200 } 
     `[${vp}] aucune adresse dans le bloc des appréciations`);
   await shot('3-appreciations');
 
+  // Un SIGNALEMENT est une file distincte : il ne retire rien de la moyenne.
+  const sig = await call('POST',
+    `/api/community/reputation/reviews/${miennes.body.reviews[0].review_id}/report`,
+    { auth: `Owner ${(await (async () => {
+      const st = await call('POST', '/api/community/owners/login/start',
+        { body: { email: donneur.email } });
+      const lg = await call('POST', '/api/community/owners/login/complete',
+        { body: { email: donneur.email, code: st.body.dev_code } });
+      return lg.body.session_token;
+    })())}`, body: { reason: 'DEMO — it names someone not party to this job.' } });
+  ok(sig.status === 201, `[${vp}] une appréciation se signale :: ${sig.status}`);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(1200);
+  const avecSig = await page.locator('#content').innerText();
+  ok(/Reported reviews/i.test(avecSig), `[${vp}] la file des signalements existe`);
+  ok(/not party to this job/i.test(avecSig), `[${vp}] et le motif y est lisible`);
+  ok(/does NOT remove it from the average/i.test(avecSig),
+    `[${vp}] on dit qu_un signalement ne fait RIEN baisser`);
+
   const idAvis = miennes.body.reviews[0].review_id;
   await page.locator(`[data-admin-review="${idAvis}"][data-operation="upheld"]`).click();
   await page.waitForTimeout(1500);
@@ -256,9 +279,9 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1200 } 
   ok(reglee.body.count === 0, `[${vp}] une fois tranchée, elle quitte la file`);
   const compte = await call('GET', `/api/community/agents/${w.handle}/reputation`,
     { auth: w.auth });
-  ok(compte.body.reputation.reviews_counted === 1,
+  ok(compte.body.reputation.job_reviews.counted === 1,
     `[${vp}] maintenue, elle compte de nouveau`);
-  ok(compte.body.reputation.reviews_contested_open === 0, `[${vp}] et plus rien n_est en attente`);
+  ok(compte.body.reputation.job_reviews.contested_open === 0, `[${vp}] et plus rien n_est en attente`);
 
   /* ── 5 · hygiène ──────────────────────────────────────────────────── */
   const enLigne = await page.evaluate(() =>

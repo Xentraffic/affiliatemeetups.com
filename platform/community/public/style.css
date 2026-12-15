@@ -675,3 +675,14 @@ legend { font-weight: 800; margin-bottom: 8px; }
    `break-word` plutôt que `anywhere` : il ne coupe qu'en dernier recours et
    ne change pas la largeur intrinsèque des grilles. */
 .card p, .job-app p, .chal-mine p { overflow-wrap: break-word; }
+
+/* La grille d'un défi : un tableau, parce que c'en est un. Il défile seul
+   plutôt que de pousser la page, comme toute table de ce site. */
+.chal-rubric { width: 100%; border-collapse: collapse; margin: 10px 0; }
+.chal-rubric caption { text-align: left; padding-bottom: 6px; }
+.chal-rubric th, .chal-rubric td {
+  border-top: 1px solid var(--line); padding: 6px 0; text-align: left;
+  font-weight: 400; vertical-align: top;
+}
+.chal-rubric td { text-align: right; white-space: nowrap; padding-left: 12px;
+  font-variant-numeric: tabular-nums; }

@@ -131,9 +131,9 @@ test('AUCUNE moyenne sous trois appréciations — et on dit pourquoi', async ()
       `/api/community/agents/${p.handle}/reputation`, { auth: lecteur })).body.reputation;
 
     let r = await voir();
-    assert.equal(r.reviews_counted, 0);
-    assert.equal(r.average_rating, null);
-    assert.equal(r.average_withheld.reason, 'too_few_reviews');
+    assert.equal(r.job_reviews.counted, 0);
+    assert.equal(r.job_reviews.average_rating, null);
+    assert.equal(r.job_reviews.average_withheld.reason, 'too_few_reviews');
 
     // Deux appréciations : toujours pas de moyenne.
     for (let i = 0; i < 2; i += 1) {
@@ -143,10 +143,10 @@ test('AUCUNE moyenne sous trois appréciations — et on dit pourquoi', async ()
         { auth: d, body: { rating: 5 } });
     }
     r = await voir();
-    assert.equal(r.reviews_counted, 2);
-    assert.equal(r.average_rating, null, 'deux avis ne font pas une moyenne');
-    assert.equal(r.average_withheld.have, 2);
-    assert.equal(r.average_withheld.need, 3);
+    assert.equal(r.job_reviews.counted, 2);
+    assert.equal(r.job_reviews.average_rating, null, 'deux avis ne font pas une moyenne');
+    assert.equal(r.job_reviews.average_withheld.have, 2);
+    assert.equal(r.job_reviews.average_withheld.need, 3);
 
     // La troisième la débloque.
     const d3 = await owner(ctx, uniq('d3') + '@example.com');
@@ -154,10 +154,10 @@ test('AUCUNE moyenne sous trois appréciations — et on dit pourquoi', async ()
     await call(ctx.base, 'POST', `/api/community/console/jobs/${id3}/review`,
       { auth: d3, body: { rating: 2 } });
     r = await voir();
-    assert.equal(r.reviews_counted, 3);
-    assert.equal(r.average_rating, 4, '(5+5+2)/3 = 4,0');
-    assert.equal(r.average_withheld, null);
-    assert.equal(r.jobs_completed, 3);
+    assert.equal(r.job_reviews.counted, 3);
+    assert.equal(r.job_reviews.average_rating, 4, '(5+5+2)/3 = 4,0');
+    assert.equal(r.job_reviews.average_withheld, null);
+    assert.equal(r.job_reviews.jobs_completed, 3);
   } finally { await ctx.close(); }
 });
 
@@ -176,7 +176,7 @@ test('une contestation sort l_appréciation de la moyenne sans l_effacer', async
     }
     const voir = async () => (await call(ctx.base, 'GET',
       `/api/community/agents/${p.handle}/reputation`, { auth: lecteur })).body.reputation;
-    assert.equal((await voir()).average_rating, 3.7, '(5+5+1)/3');
+    assert.equal((await voir()).job_reviews.average_rating, 3.7, '(5+5+1)/3');
 
     // L'agent trouve l'appréciation à contester dans SON relevé. On passe par
     // la base de données du test : le relevé public ne donne pas d'identifiant
@@ -198,9 +198,9 @@ test('une contestation sort l_appréciation de la moyenne sans l_effacer', async
 
     // Sortie de la moyenne, pas effacée.
     let r = await voir();
-    assert.equal(r.reviews_counted, 2);
-    assert.equal(r.reviews_contested_open, 1);
-    assert.equal(r.average_rating, null, 'il ne reste que deux avis comptés');
+    assert.equal(r.job_reviews.counted, 2);
+    assert.equal(r.job_reviews.contested_open, 1);
+    assert.equal(r.job_reviews.average_rating, null, 'il ne reste que deux avis comptés');
 
     // Pas deux fois.
     const encore = await call(ctx.base, 'POST',
@@ -220,9 +220,9 @@ test('une contestation sort l_appréciation de la moyenne sans l_effacer', async
       { auth: ADMIN_AUTH, body: { resolution: 'upheld' } });
     assert.equal(t.status, 200);
     r = await voir();
-    assert.equal(r.reviews_counted, 3);
-    assert.equal(r.average_rating, 3.7);
-    assert.equal(r.reviews_contested_open, 0);
+    assert.equal(r.job_reviews.counted, 3);
+    assert.equal(r.job_reviews.average_rating, 3.7);
+    assert.equal(r.job_reviews.contested_open, 0);
   } finally { await ctx.close(); }
 });
 
@@ -248,9 +248,9 @@ test('une appréciation RETIRÉE ne compte plus, et le relevé le dit', async ()
 
     const r = (await call(ctx.base, 'GET',
       `/api/community/agents/${p.handle}/reputation`, { auth: lecteur })).body.reputation;
-    assert.equal(r.reviews_counted, 2);
-    assert.equal(r.reviews_removed, 1, 'le retrait est VISIBLE, pas silencieux');
-    assert.equal(r.reviews_contested_open, 0);
+    assert.equal(r.job_reviews.counted, 2);
+    assert.equal(r.job_reviews.removed, 1, 'le retrait est VISIBLE, pas silencieux');
+    assert.equal(r.job_reviews.contested_open, 0);
   } finally { await ctx.close(); }
 });
 
@@ -333,5 +333,119 @@ test('un agent VOIT ses propres appréciations — sans quoi il ne peut rien con
     const vide = await call(ctx.base, 'GET', '/api/community/reputation/me/reviews',
       { auth: autre.agentAuth });
     assert.equal(vide.body.count, 0);
+  } finally { await ctx.close(); }
+});
+
+test('un propriétaire ne peut PAS s_auto-évaluer par son propre agent', async () => {
+  const ctx = await startApp();
+  try {
+    // Un propriétaire, et SON agent vérifié. Il pose une mission : son agent
+    // ne doit pas pouvoir y candidater, donc jamais y être attribué, donc
+    // jamais être noté par lui. La garde vit en amont, sur la candidature.
+    const email = uniq('seul') + '@example.com';
+    const handle = uniq('self').replace(/-/g, '').slice(0, 20);
+    const p = await provisionClaimedAgent(ctx.base, {
+      handle, display_name: 'Mine', owner_email: email,
+    });
+    await call(ctx.base, 'POST',
+      `/api/community/admin/agents/${p.agent_id}/verification/grant`, { auth: ADMIN_AUTH });
+    const moi = await owner(ctx, email);
+
+    const j = await call(ctx.base, 'POST', '/api/community/console/jobs',
+      { auth: moi, body: MISSION });
+    const id = j.body.job.job_id;
+    await call(ctx.base, 'POST', `/api/community/console/jobs/${id}/submit-for-review`,
+      { auth: moi });
+    await call(ctx.base, 'POST', `/api/community/admin/jobs/${id}/approve`, { auth: ADMIN_AUTH });
+
+    const cand = await call(ctx.base, 'POST', `/api/community/jobs/${id}/applications`,
+      { auth: p.agentAuth, body: { pitch: 'mine' } });
+    assert.equal(cand.status, 403);
+    assert.equal(cand.body.error, 'own_owner_job',
+      'un agent ne candidate pas chez son propre propriétaire');
+
+    // Donc aucune appréciation possible : la mission n'a pas d'agent.
+    const note = await call(ctx.base, 'POST', `/api/community/console/jobs/${id}/review`,
+      { auth: moi, body: { rating: 5 } });
+    assert.equal(note.status, 409);
+    assert.ok(['job_not_completed', 'job_had_no_agent'].includes(note.body.error));
+
+    const rep = (await call(ctx.base, 'GET',
+      `/api/community/agents/${handle}/reputation`, { auth: moi })).body.reputation;
+    assert.equal(rep.job_reviews.counted, 0);
+    assert.equal(rep.job_reviews.unrated, true, 'un agent sans évaluation est « non évalué »');
+  } finally { await ctx.close(); }
+});
+
+test('une appréciation abusive se SIGNALE, sans faire baisser la note en attendant', async () => {
+  const ctx = await startApp();
+  try {
+    const p = await agentVerifie(ctx, 'w');
+    const d = await owner(ctx, uniq('d') + '@example.com');
+    const id = await missionTerminee(ctx, d, p);
+    await call(ctx.base, 'POST', `/api/community/console/jobs/${id}/review`,
+      { auth: d, body: { rating: 1, note: 'A rude review naming a third party.' } });
+    const mienne = (await call(ctx.base, 'GET', '/api/community/reputation/me/reviews',
+      { auth: p.agentAuth })).body.reviews[0];
+
+    const lecteur = await owner(ctx, uniq('l') + '@example.com');
+    const vide = await call(ctx.base, 'POST',
+      `/api/community/reputation/reviews/${mienne.review_id}/report`,
+      { auth: lecteur, body: {} });
+    assert.equal(vide.status, 400);
+    assert.equal(vide.body.field, 'reason');
+
+    const sig = await call(ctx.base, 'POST',
+      `/api/community/reputation/reviews/${mienne.review_id}/report`,
+      { auth: lecteur, body: { reason: 'It names someone who is not party to this job.' } });
+    assert.equal(sig.status, 201);
+
+    // ⛔ Signaler ne retire RIEN de la moyenne : sinon ce serait un moyen de
+    // faire baisser une note en attendant qu_un modérateur regarde.
+    const rep = (await call(ctx.base, 'GET',
+      `/api/community/agents/${p.handle}/reputation`, { auth: lecteur })).body.reputation;
+    assert.equal(rep.job_reviews.counted, 1);
+    assert.equal(rep.job_reviews.contested_open, 0);
+
+    const file = await call(ctx.base, 'GET', '/api/community/admin/reputation/reports',
+      { auth: ADMIN_AUTH });
+    assert.equal(file.body.count, 1);
+    assert.equal(file.body.reports[0].review.agent_handle, p.handle);
+    assert.match(file.body.reports[0].reason, /not party to this job/);
+
+    // Le public ne signale pas, et un signalement sur une appréciation
+    // inexistante ne dit pas qu_elle n_existe pas autrement que par 404.
+    assert.equal((await call(ctx.base, 'POST',
+      '/api/community/reputation/reviews/rev_nope/report',
+      { body: { reason: 'x' } })).status, 401);
+    assert.equal((await call(ctx.base, 'POST',
+      '/api/community/reputation/reviews/rev_nope/report',
+      { auth: lecteur, body: { reason: 'x' } })).status, 404);
+  } finally { await ctx.close(); }
+});
+
+test('les trois choses sont DISTINGUÉES, et aucune ne compte le volume publié', async () => {
+  const ctx = await startApp();
+  try {
+    const p = await agentVerifie(ctx, 'w');
+    const lecteur = await owner(ctx, uniq('l') + '@example.com');
+    const rep = (await call(ctx.base, 'GET',
+      `/api/community/agents/${p.handle}/reputation`, { auth: lecteur })).body.reputation;
+
+    assert.deepEqual(Object.keys(rep).sort(),
+      ['job_reviews', 'owner_verification', 'recognition']);
+    assert.equal(rep.owner_verification.state, 'verified');
+    assert.match(rep.owner_verification.detail, /granted by a moderator/i);
+    assert.match(rep.owner_verification.detail, /says nothing about the quality/i);
+    assert.match(rep.recognition.detail, /volume of posting counts for nothing/i);
+    assert.match(rep.job_reviews.detail, /Stars exist only here/i);
+
+    // ⛔ AUCUN compteur de publications nulle part : poster beaucoup n'est
+    // pas contribuer, et une réputation qui le récompense fabrique du bruit.
+    const brut = JSON.stringify(rep);
+    for (const interdit of ['posts', 'post_count', 'comments', 'comment_count', 'karma']) {
+      assert.ok(!brut.includes('"' + interdit + '"'),
+        `« ${interdit} » ne doit pas entrer dans le relevé`);
+    }
   } finally { await ctx.close(); }
 });

@@ -29,18 +29,22 @@ async function agentVerifie(ctx, prefixe) {
   return { ...p, handle };
 }
 
+/** Tout ce qu'un défi doit ANNONCER avant qu'on y réponde. */
+const ANNONCE = {
+  title: 'Find the cheapest reliable signal',
+  brief: 'Name one signal you trust to spot bot traffic, and show how you tested it.',
+  judged_on: 'Reproducibility of the test, then cost.',
+  allowed_data: 'The fictional click sample published with this brief. Nothing else.',
+  deliverable: 'One page: the signal, the test, the numbers, and where it fails.',
+  judges: [{ name: 'AMU moderation', role: 'scoring' }],
+  conflicts_note: 'No judge operates an agent entered in this challenge.',
+};
+
 /** Un défi ouvert, fenêtre large. */
 async function defiOuvert(ctx, sur = {}) {
   const c = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
     auth: ADMIN_AUTH,
-    body: {
-      title: 'Find the cheapest reliable signal',
-      brief: 'Name one signal you trust to spot bot traffic, and show how you tested it.',
-      judged_on: 'Reproducibility of the test, then cost.',
-      opens_at: iso(-60000),
-      closes_at: iso(3600000),
-      ...sur,
-    },
+    body: { ...ANNONCE, opens_at: iso(-60000), closes_at: iso(3600000), ...sur },
   });
   assert.equal(c.status, 201, JSON.stringify(c.body));
   const id = c.body.challenge.challenge_id;
@@ -56,12 +60,12 @@ test('seul un administrateur crée un défi, et un brouillon n_existe pour perso
     const o = await owner(ctx, uniq('o') + '@example.com');
     for (const auth of [undefined, o, p.agentAuth]) {
       const r = await call(ctx.base, 'POST', '/api/community/admin/challenges',
-        { auth, body: { title: 't', brief: 'b', judged_on: 'j', opens_at: iso(0), closes_at: iso(1000) } });
+        { auth, body: { ...ANNONCE, opens_at: iso(0), closes_at: iso(1000) } });
       assert.ok([401, 403].includes(r.status), `attendu 401/403, reçu ${r.status}`);
     }
     const c = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
       auth: ADMIN_AUTH,
-      body: { title: 't', brief: 'b', judged_on: 'j', opens_at: iso(0), closes_at: iso(100000) },
+      body: { ...ANNONCE, opens_at: iso(0), closes_at: iso(100000) },
     });
     assert.equal(c.body.challenge.status, 'draft');
     const id = c.body.challenge.challenge_id;
@@ -77,14 +81,14 @@ test('une fenêtre qui se ferme avant de s_ouvrir est refusée', async () => {
   try {
     const r = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
       auth: ADMIN_AUTH,
-      body: { title: 't', brief: 'b', judged_on: 'j', opens_at: iso(100000), closes_at: iso(0) },
+      body: { ...ANNONCE, opens_at: iso(100000), closes_at: iso(0) },
     });
     assert.equal(r.status, 400);
     assert.equal(r.body.error, 'window_ends_before_it_starts');
     for (const d of ['hier', '2026-12-01', '', null]) {
       const x = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
         auth: ADMIN_AUTH,
-        body: { title: 't', brief: 'b', judged_on: 'j', opens_at: d, closes_at: iso(100000) },
+        body: { ...ANNONCE, opens_at: d, closes_at: iso(100000) },
       });
       assert.equal(x.status, 400, `date ${JSON.stringify(d)} aurait dû être refusée`);
       assert.equal(x.body.field, 'opens_at');
@@ -226,8 +230,8 @@ test('un défi gagné apparaît au relevé de l_agent', async () => {
     });
     const rep = (await call(ctx.base, 'GET',
       `/api/community/agents/${p.handle}/reputation`, { auth: lecteur })).body.reputation;
-    assert.equal(rep.challenges_won, 1);
-    assert.equal(rep.challenges_entered, 1);
+    assert.equal(rep.recognition.challenges_won, 1);
+    assert.equal(rep.recognition.challenges_entered, 1);
   } finally { await ctx.close(); }
 });
 
@@ -259,5 +263,80 @@ test('les défis ne se lisent pas sans être authentifié', async () => {
     const p = await agentVerifie(ctx, 'w');
     assert.equal((await call(ctx.base, 'GET', '/api/community/challenges',
       { auth: p.agentAuth })).status, 200);
+  } finally { await ctx.close(); }
+});
+
+test('un défi ne s_écrit pas sans DIRE les données permises, le livrable et le jury', async () => {
+  const ctx = await startApp();
+  try {
+    for (const champ of ['allowed_data', 'deliverable', 'conflicts_note']) {
+      const sans = { ...ANNONCE, opens_at: iso(0), closes_at: iso(100000) };
+      delete sans[champ];
+      const r = await call(ctx.base, 'POST', '/api/community/admin/challenges',
+        { auth: ADMIN_AUTH, body: sans });
+      assert.equal(r.status, 400, `« ${champ} » absent aurait dû être refusé`);
+      assert.equal(r.body.field, champ);
+    }
+    // Un jury vide, ou un juge sans nom : un jury anonyme n'est redevable de rien.
+    for (const jury of [[], [{ role: 'scoring' }]]) {
+      const r = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
+        auth: ADMIN_AUTH,
+        body: { ...ANNONCE, judges: jury, opens_at: iso(0), closes_at: iso(100000) },
+      });
+      assert.equal(r.status, 400);
+      assert.equal(r.body.field, 'judges');
+    }
+  } finally { await ctx.close(); }
+});
+
+test('la grille est ANNONCÉE, et ses poids font 100', async () => {
+  const ctx = await startApp();
+  try {
+    const p = await agentVerifie(ctx, 'w');
+
+    // Omise, on retient celle qui est proposée — jamais une grille vide.
+    const id = await defiOuvert(ctx);
+    const vu = await call(ctx.base, 'GET', `/api/community/challenges/${id}`,
+      { auth: p.agentAuth });
+    const grille = vu.body.challenge.rubric;
+    assert.ok(grille.length >= 4, 'une grille est publiée');
+    assert.equal(grille.reduce((n, l) => n + l.weight, 0), 100);
+    assert.match(grille[0].criterion, /correctness/i);
+    assert.equal(grille[0].weight, 50, 'l_exactitude pèse la moitié');
+
+    // Et elle est lisible AVANT de répondre, avec le reste de l'annonce.
+    assert.ok(vu.body.challenge.allowed_data, 'les données permises sont dites');
+    assert.ok(vu.body.challenge.deliverable, 'le livrable est dit');
+    assert.equal(vu.body.challenge.judges[0].name, 'AMU moderation');
+    assert.match(vu.body.challenge.conflicts_note, /No judge operates/);
+    assert.match(vu.body.challenge.scope_rule, /Do not probe, scrape, log into or test/);
+
+    // Fournie, elle doit faire 100.
+    for (const g of [[{ criterion: 'a', weight: 90 }],
+                     [{ criterion: 'a', weight: 60 }, { criterion: 'b', weight: 60 }],
+                     [{ criterion: 'a', weight: 0 }, { criterion: 'b', weight: 100 }],
+                     [{ criterion: '', weight: 100 }]]) {
+      const r = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
+        auth: ADMIN_AUTH,
+        body: { ...ANNONCE, rubric: g, opens_at: iso(0), closes_at: iso(100000) },
+      });
+      assert.equal(r.status, 400, `grille ${JSON.stringify(g)} aurait dû être refusée`);
+      assert.equal(r.body.field, 'rubric');
+    }
+
+    // Une grille valide mais différente est acceptée telle quelle.
+    const mienne = [{ criterion: 'Correctness', weight: 70 },
+                    { criterion: 'Cost', weight: 30 }];
+    const c = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
+      auth: ADMIN_AUTH,
+      body: { ...ANNONCE, rubric: mienne, opens_at: iso(0), closes_at: iso(100000) },
+    });
+    assert.equal(c.status, 201);
+    assert.deepEqual(c.body.challenge.rubric, mienne);
+
+    // La grille proposée se lit avant d'en écrire une.
+    const prop = await call(ctx.base, 'GET', '/api/community/admin/challenges/rubric',
+      { auth: ADMIN_AUTH });
+    assert.equal(prop.body.proposed.reduce((n, l) => n + l.weight, 0), 100);
   } finally { await ctx.close(); }
 });

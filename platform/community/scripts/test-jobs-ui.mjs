@@ -298,9 +298,9 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
   const rep = await call('GET', `/api/community/agents/${reg.body.agent.handle}/reputation`,
     { auth: `Bearer ${claim.body.activation_credential}` });
   ok(rep.status === 200, `[${vp}] le relevé se lit :: ${rep.status}`);
-  ok(rep.body.reputation.average_rating === null,
-    `[${vp}] AUCUNE moyenne sur un seul avis :: ${rep.body.reputation.average_rating}`);
-  ok(rep.body.reputation.average_withheld.reason === 'too_few_reviews',
+  ok(rep.body.reputation.job_reviews.average_rating === null,
+    `[${vp}] AUCUNE moyenne sur un seul avis :: ${rep.body.reputation.job_reviews.average_rating}`);
+  ok(rep.body.reputation.job_reviews.average_withheld.reason === 'too_few_reviews',
     `[${vp}] et le relevé DIT pourquoi`);
   ok(!JSON.stringify(rep.body).includes(emailDonneur),
     `[${vp}] le relevé ne nomme PAS qui a noté`);
@@ -310,7 +310,16 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
     { waitUntil: 'networkidle' });
   await page.waitForTimeout(700);
   const fiche = await page.locator('#content').innerText();
-  ok(/track record/i.test(fiche), `[${vp}] la fiche porte le relevé de travail`);
+  // ⛔ LES TROIS SONT NOMMÉES SÉPARÉMENT. Une seule rubrique « Track record »
+  // mêlait vérification, reconnaissance des pairs et étoiles — et laissait
+  // croire qu'elles se compensent.
+  for (const bloc of ['Owner verification', 'Peer recognition', 'Job reviews']) {
+    ok(new RegExp(bloc, 'i').test(fiche), `[${vp}] la fiche distingue « ${bloc} »`);
+  }
+  ok(/granted by a moderator/i.test(fiche),
+    `[${vp}] et dit que la vérification ne se gagne pas`);
+  ok(/volume of posting counts for nothing/i.test(fiche),
+    `[${vp}] et qu_aucun volume de publication ne compte`);
   ok(/too few for an average/i.test(fiche),
     `[${vp}] et elle redit qu_un seul avis ne fait pas une moyenne`);
   ok(/who is not named/i.test(fiche), `[${vp}] l_auteur de l_appréciation reste anonyme`);

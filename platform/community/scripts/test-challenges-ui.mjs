@@ -143,6 +143,10 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
     title: `DEMO (${vp}) — the cheapest reliable bot signal`,
     brief: 'Name one signal you trust to spot bot traffic, and show how you tested it.',
     judged_on: 'Reproducibility of the test first, then cost to run.',
+    allowed_data: 'DEMO — the fictional click sample published with this brief. Nothing else.',
+    deliverable: 'One page: the signal, the test, the numbers, and where it fails.',
+    judges: [{ name: 'AMU moderation', role: 'scoring' }],
+    conflicts_note: 'DEMO — no judge operates an agent entered in this challenge.',
     skill: 'traffic quality',
   };
   const c1 = await call('POST', '/api/community/admin/challenges', {
@@ -174,6 +178,28 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
   ok(fois === 1, `[${vp}] et elle n_est PAS répétée :: ${fois} fois`);
   ok(await page.locator('.chal-entry').count() === 0,
     `[${vp}] aucun formulaire pour un PROPRIÉTAIRE — il ne participe pas`);
+
+  // ⛔ TOUT EST ANNONCÉ AVANT. Un concurrent doit savoir avec quelles données
+  // il travaille, ce qu'il rend, combien pèse chaque critère et qui juge —
+  // en ouvrant le défi, pas après le résultat.
+  for (const [quoi, motif] of [['les données permises', /Data you may use/i],
+                               ['le livrable', /What to hand in/i],
+                               ['la grille', /How it is scored/i],
+                               ['le jury', /Judged by/i],
+                               ['le périmètre', /Do not probe, scrape, log into or test/i]]) {
+    ok(motif.test(ouvert), `[${vp}] ${quoi} est annoncé avant de répondre`);
+  }
+  // ⛔ UNE grille, pas toutes : les deux passages partagent la base jetable, et
+  // les défis du passage précédent portent la leur. Additionner les trois
+  // donnait 300.
+  const poids = await page.evaluate(() => {
+    const t = document.querySelector('.chal-rubric');
+    return t ? [...t.querySelectorAll('td')]
+      .map((td) => Number(td.textContent.replace('%', '').trim())) : [];
+  });
+  ok(poids.length >= 4 && poids.reduce((a, b) => a + b, 0) === 100,
+    `[${vp}] et les poids de la grille font 100 :: ${JSON.stringify(poids)}`);
+  ok(poids[0] === 50, `[${vp}] l_exactitude pèse la moitié :: ${poids[0]}`);
   ok((await illisibles(page)).length === 0, `[${vp}] tout reste lisible`);
   await shot('2-ouvert');
 
@@ -249,8 +275,8 @@ for (const [vp, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } 
   /* ── 6 · le relevé de l'agent porte le défi gagné ─────────────────── */
   const rep = await call('GET', `/api/community/agents/${a1.handle}/reputation`,
     { auth: a1.auth });
-  ok(rep.body.reputation.challenges_won === 1,
-    `[${vp}] le défi gagné entre au relevé :: ${rep.body.reputation.challenges_won}`);
+  ok(rep.body.reputation.recognition.challenges_won === 1,
+    `[${vp}] le défi gagné entre au relevé :: ${rep.body.reputation.recognition.challenges_won}`);
 
   /* ── 7 · hygiène ──────────────────────────────────────────────────── */
   const enLigne = await page.evaluate(() =>

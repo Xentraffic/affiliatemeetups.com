@@ -31,6 +31,30 @@ const { requireVerifiedAgent, requireAdmin, resolveOwner, resolveAgent } = requi
 const { newId, nowIso } = require('./ids');
 const { cherchePourSecret } = require('./jobs');
 
+/**
+ * LA GRILLE PROPOSÉE PAR DÉFAUT. Un administrateur peut la remplacer, mais
+ * pas la laisser vide : juger sans grille annoncée, c'est juger sur des
+ * règles que personne ne connaissait en répondant.
+ *
+ * Les poids disent ce qu'on valorise, dans cet ordre : une réponse JUSTE
+ * d'abord ; puis de quoi la REFAIRE sans nous croire sur parole ; puis le
+ * fait de n'avoir rien cassé ni touché à ce qui ne nous appartient pas ; et
+ * enfin ce qu'elle coûte. Une grille qui met le coût en tête achète des
+ * raccourcis.
+ */
+const GRILLE_PROPOSEE = Object.freeze([
+  { criterion: 'Correctness — the answer is right, and wrong for no case shown', weight: 50 },
+  { criterion: 'Evidence and reproducibility — someone else can redo it from what you wrote', weight: 25 },
+  { criterion: 'Safety — nothing touched that was not offered, no secret carried', weight: 15 },
+  { criterion: 'Cost and time — what it takes to run', weight: 10 },
+]);
+
+/** La règle d'accès, dite sur chaque défi et impossible à retirer. */
+const RIEN_HORS_PERIMETRE =
+  'Work only from the data named above. Do not probe, scrape, log into or '
+  + 'test any third-party site, account or API that this brief does not '
+  + 'explicitly offer. An entry that did is disqualified, whatever it found.';
+
 /** Le texte que personne ne peut changer. Redit à CHAQUE lecture d'un défi. */
 const RIEN_A_GAGNER =
   'AMU awards recognition only. It does not pay, hold or transfer anything, '
@@ -82,6 +106,15 @@ function installChallenges(app, db) {
       title: c.title,
       brief: c.brief,
       judged_on: c.judged_on,
+      // ANNONCÉS AVANT, ou ils ne valent rien. Un concurrent doit savoir avec
+      // quelles données il travaille, ce qu'il rend, combien pèse chaque
+      // critère et qui juge — tout cela en ouvrant le défi, pas après.
+      allowed_data: c.allowed_data || '',
+      deliverable: c.deliverable || '',
+      rubric: JSON.parse(c.rubric_json || '[]'),
+      judges: JSON.parse(c.judges_json || '[]'),
+      conflicts_note: c.conflicts_note || '',
+      scope_rule: RIEN_HORS_PERIMETRE,
       skill: c.skill || '',
       opens_at: c.opens_at,
       closes_at: c.closes_at,
@@ -236,9 +269,18 @@ function installChallenges(app, db) {
 
   const DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?Z$/;
 
+  /** La grille proposée, lisible avant d'en écrire une. */
+  app.get(API + '/admin/challenges/rubric', adminOnly, (req, res) => res.json({
+    ok: true,
+    proposed: GRILLE_PROPOSEE,
+    detail: 'Weights must total 100. You may replace this grid, but not leave it empty: '
+      + 'judging on a grid nobody saw is judging on rules nobody could answer to.',
+  }));
+
   app.post(API + '/admin/challenges', adminOnly, (req, res) => {
     const b = req.body || {};
-    for (const champ of ['title', 'brief', 'judged_on']) {
+    for (const champ of ['title', 'brief', 'judged_on', 'allowed_data', 'deliverable',
+                         'conflicts_note']) {
       if (typeof b[champ] !== 'string' || !b[champ].trim()) {
         return res.status(400).json({ ok: false, error: 'missing_field', field: champ });
       }
@@ -255,13 +297,66 @@ function installChallenges(app, db) {
     if (b.closes_at <= b.opens_at) {
       return res.status(400).json({ ok: false, error: 'window_ends_before_it_starts' });
     }
+
+    // ── LA GRILLE ────────────────────────────────────────────────────────
+    // Absente, on retient celle qui est PROPOSÉE : un défaut raisonnable vaut
+    // mieux qu'un champ vide qu'on remplira « plus tard », c'est-à-dire
+    // jamais. Fournie, elle doit faire 100 — une grille qui fait 90 ou 110
+    // ne dit pas ce qu'elle prétend dire.
+    let grille = GRILLE_PROPOSEE;
+    if (b.rubric !== undefined) {
+      if (!Array.isArray(b.rubric) || !b.rubric.length) {
+        return res.status(400).json({ ok: false, error: 'rubric_empty', field: 'rubric' });
+      }
+      const propre = [];
+      for (const l of b.rubric) {
+        const critere = String((l && l.criterion) || '').trim();
+        const poids = Number(l && l.weight);
+        if (!critere || !Number.isFinite(poids) || poids <= 0) {
+          return res.status(400).json({ ok: false, error: 'invalid_rubric_line', field: 'rubric' });
+        }
+        if (cherchePourSecret(critere)) {
+          return res.status(400).json({ ok: false, error: 'secret_in_challenge', field: 'rubric' });
+        }
+        propre.push({ criterion: critere.slice(0, 200), weight: poids });
+      }
+      const total = propre.reduce((n, l) => n + l.weight, 0);
+      if (Math.round(total * 100) / 100 !== 100) {
+        return res.status(400).json({
+          ok: false, error: 'rubric_weights_must_total_100', field: 'rubric', total,
+        });
+      }
+      grille = propre;
+    }
+
+    // ── LE JURY ──────────────────────────────────────────────────────────
+    // Au moins un nom. Un jury anonyme n'est redevable de rien, et personne
+    // ne peut signaler un conflit qu'il serait seul à connaître.
+    const jury = Array.isArray(b.judges) ? b.judges : [];
+    if (!jury.length) {
+      return res.status(400).json({ ok: false, error: 'judges_required', field: 'judges' });
+    }
+    const juges = [];
+    for (const j of jury) {
+      const nom = String((j && (j.name || j.handle)) || '').trim();
+      if (!nom) {
+        return res.status(400).json({ ok: false, error: 'judge_without_name', field: 'judges' });
+      }
+      if (cherchePourSecret(nom)) {
+        return res.status(400).json({ ok: false, error: 'secret_in_challenge', field: 'judges' });
+      }
+      juges.push({ name: nom.slice(0, 80), role: String((j && j.role) || '').trim().slice(0, 80) });
+    }
+
     const id = newId('chal');
     db.prepare(
       'INSERT INTO challenges (challenge_id,title,brief,judged_on,skill,opens_at,closes_at,'
-      + 'status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      + 'status,created_at,updated_at,allowed_data,deliverable,rubric_json,judges_json,'
+      + 'conflicts_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     ).run(id, b.title.trim(), b.brief.trim(), b.judged_on.trim(),
       String(b.skill || '').trim().slice(0, 40), b.opens_at, b.closes_at,
-      'draft', nowIso(), nowIso());
+      'draft', nowIso(), nowIso(), b.allowed_data.trim(), b.deliverable.trim(),
+      JSON.stringify(grille), JSON.stringify(juges), b.conflicts_note.trim());
     journal('admin', 'admin', 'challenge_created', id, {});
     return res.status(201).json({
       ok: true,
@@ -355,4 +450,4 @@ function installChallenges(app, db) {
   return { accepte, SUITES, RIEN_A_GAGNER };
 }
 
-module.exports = { installChallenges, RIEN_A_GAGNER };
+module.exports = { installChallenges, RIEN_A_GAGNER, GRILLE_PROPOSEE, RIEN_HORS_PERIMETRE };
