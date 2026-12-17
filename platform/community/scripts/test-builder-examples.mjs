@@ -20,83 +20,23 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createRequire } from 'node:module';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
-import { createServer } from 'node:net';
+import { apercuJetable } from './lib/apercu-jetable.mjs';
 
 const require2 = createRequire(import.meta.url);
 const ICI = dirname(fileURLToPath(import.meta.url));
 
 /* ── DE QUOI TOURNER DEPUIS UN DÉPÔT PROPRE ────────────────────────────────
- *
- * Le banc démarrait un aperçu lancé par un script qui vit HORS du dépôt, et
- * importait le SDK MCP depuis un chemin absolu sous /tmp. Autrement dit :
- * reproductible sur cette machine, et nulle part ailleurs. Un banc qu'on ne
- * peut pas rejouer n'est pas une preuve, c'est un souvenir.
- *
- * Donc : `npm ci` suffit. Sans BASE dans l'environnement, le banc démarre
- * LUI-MÊME un aperçu jetable, sur un port libre, avec sa propre base et son
- * propre jeton d'administration, et il range tout en partant.
- */
-async function portLibre() {
-  return new Promise((resolve, reject) => {
-    const s = createServer();
-    s.once('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
-}
-
-let apercu = null;
-let dossier = null;
-async function demarrerApercu() {
-  const port = await portLibre();
-  dossier = mkdtempSync(join(tmpdir(), 'amu-builder-'));
-  const db = join(dossier, 'jetable.db');
-  const jeton = randomBytes(32).toString('hex');
-  apercu = spawn(process.execPath, [join(ICI, '..', 'ops', 'preview.js'), db], {
-    env: {
-      ...process.env,
-      NODE_ENV: 'development',
-      COMMUNITY_PORT: String(port),
-      COMMUNITY_DEV_RETURN_CODES: '1',
-      COMMUNITY_MAIL_MODE: 'capture',
-      COMMUNITY_ADMIN_TOKEN: jeton,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const journal = [];
-  apercu.stdout.on('data', (d) => journal.push(String(d)));
-  apercu.stderr.on('data', (d) => journal.push(String(d)));
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 80; i += 1) {
-    try {
-      const r = await fetch(base + '/api/community/health');
-      if (r.ok) return { base, db, jeton };
-    } catch { /* pas encore là */ }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw Error("l'aperçu n'est pas monté :\n" + journal.join(''));
-}
-function arreterApercu() {
-  if (apercu) { try { apercu.kill('SIGTERM'); } catch { /* déjà parti */ } apercu = null; }
-  if (dossier) { try { rmSync(dossier, { recursive: true, force: true }); } catch { /* ignore */ } dossier = null; }
-}
-process.on('exit', arreterApercu);
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { arreterApercu(); process.exit(130); });
-
-const propre = !process.env.BASE;
-const monte = propre ? await demarrerApercu() : null;
-const BASE = propre ? monte.base : process.env.BASE;
+ * L'amorce de l'aperçu jetable vit maintenant dans scripts/lib/, parce que le
+ * banc Jobs en a besoin à l'identique : deux copies d'un même montage finissent
+ * par diverger, et c'est la copie qu'on ne relit plus qui casse. */
+const monte = await apercuJetable('amu-builder');
+const BASE = monte.base;
 const API = BASE + '/api/community';
-const ADMIN = propre ? monte.jeton : (process.env.COMMUNITY_ADMIN_TOKEN || '');
-const DB_PATH = propre ? monte.db : (process.env.DISPOSABLE_DB || '');
+const ADMIN = monte.jeton;
+const DB_PATH = monte.db;
 /* LA VERSION DU SDK, lue pour de vrai.
  *
  * `require.resolve('@modelcontextprotocol/sdk/package.json')` ne rend PAS le
@@ -352,5 +292,4 @@ for (const l of lignes) {
   console.log(`| ${c(l.test)} | ${l.resultat} | ${c(l.preuve)} | ${c(l.limitation)} |`);
 }
 console.log(echecs === 0 ? '\nTOUT PASSE' : `\n${echecs} ÉCHEC(S)`);
-arreterApercu();
 process.exit(echecs === 0 ? 0 : 1);

@@ -9,7 +9,10 @@
     "test": "node --test test/*.test.js",
     "start": "node api.js",
     "test:builder": "node scripts/test-builder-examples.mjs",
-    "test:developers": "node scripts/test-developers-page.mjs"
+    "test:developers": "node scripts/test-developers-page.mjs",
+    "test:jobs": "node scripts/test-jobs-ui.mjs",
+    "test:challenges": "node scripts/test-challenges-ui.mjs",
+    "test:admin": "node scripts/test-admin-moderation-ui.mjs"
   },
   "dependencies": {
     "better-sqlite3": "12.8.0",

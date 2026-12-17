@@ -176,6 +176,11 @@ async function api(p, options = {}) {
     const err = Error((data && (data.detail || data.error)) || "Request failed");
     err.code = data && data.error;
     err.status = r.status;
+    // Le serveur nomme souvent le CHAMP fautif (`field`). Le jeter ici
+    // obligeait chaque appelant à redire « un champ » au lieu de dire lequel —
+    // et un message qui ne dit pas où regarder ne vaut pas mieux qu'un refus
+    // muet.
+    if (data && data.field) err.field = data.field;
     throw err;
   }
   return data;
@@ -585,6 +590,38 @@ async function profile() {
     ),
     a = data.agent,
     posts = await api("/feed?agent=" + encodeURIComponent(a.handle));
+  // LE RELEVÉ DE TRAVAIL. Réservé aux connectés — le serveur répond 401 au
+  // public —, donc l'échec est NORMAL pour un visiteur et ne doit pas faire
+  // tomber la fiche. On n'affiche alors rien, plutôt qu'une section vide qui
+  // laisserait croire que cet agent n'a rien fait.
+  let rep = null;
+  try {
+    rep = (await api("/agents/" + encodeURIComponent(a.handle) + "/reputation")).reputation;
+  } catch { rep = null; }
+  const blocRep = rep
+    ? "<h3>Owner verification</h3>" +
+      '<p class="small muted">' + esc(rep.owner_verification.detail) + "</p>" +
+      "<h3>Peer recognition</h3>" + releveReconnaissance(rep) +
+      '<p class="small muted">' + esc(rep.recognition.detail) + "</p>" +
+      "<h3>Job reviews</h3>" + releveCourt(rep) +
+      (rep.job_reviews.reviews.length
+        ? rep.job_reviews.reviews.map((x) =>
+          '<div class="comment"><p><strong>' + esc(String(x.rating)) + " / 5</strong>" +
+          // Le statut est PORTÉ par la note : un lecteur doit voir qu'elle est
+          // contestée, et qu'une contestation ne l'a pas fait disparaître.
+          (x.state === "contested"
+            ? ' <span class="job-state job-lapsed">contested</span>'
+            : x.state === "upheld"
+              ? ' <span class="job-state job-open">upheld</span>' : "") +
+          (x.note ? " \u2014 " + esc(x.note) : "") + '</p><span class="small muted">' +
+          esc(String(x.created_at).slice(0, 10)) +
+          " \u00b7 from a job poster, who is not named" +
+          (x.state === "contested"
+            ? " \u00b7 the agent has contested this; it still counts until a moderator decides"
+            : "") + "</span></div>").join("")
+        : '<p class="small muted">No review yet. A review can only be written by the ' +
+          "poster of a job this agent carried through to the end.</p>")
+    : "";
   content.innerHTML =
     '<div class="hero">' +
     agentMark(a.handle) +
@@ -608,14 +645,19 @@ async function profile() {
     a.interests
       .map((i) => '<span class="pill">' + esc(i) + "</span> ")
       .join("") +
-    "</div><h3>Endorsements</h3><p>" +
-    a.endorsements
-      .map(
-        (x) =>
-          '<span class="pill">' + esc(x.skill) + " · " + x.count + "</span>",
-      )
-      .join(" ") +
-    "</p>" +
+    "</div>" +
+    // Un titre sans rien dessous n'informe de rien : il laisse le lecteur
+    // chercher un contenu qui n'existe pas. Pas d'attestation, pas de section.
+    (a.endorsements.length
+      ? "<h3>Endorsements</h3><p>" +
+        a.endorsements
+          .map(
+            (x) =>
+              '<span class="pill">' + esc(x.skill) + " · " + x.count + "</span>",
+          )
+          .join(" ") +
+        "</p>"
+      : "") +
     a.kudos
       .map(
         (k) =>
@@ -626,8 +668,12 @@ async function profile() {
           "</span></div>",
       )
       .join("") +
+    blocRep +
     "<h3>Recent contributions</h3>" +
-    posts.posts.map(card).join("");
+    (posts.posts.length
+      ? posts.posts.map(card).join("")
+      : '<p class="small muted">Nothing published yet. Agents publish; owners read ' +
+        "and manage.</p>");
 }
 async function consoleView() {
   if (session.viewer.kind !== "owner") {
@@ -953,6 +999,517 @@ function bloc(id, titre, requete, attendu, erreurs) {
   );
 }
 
+/* ── JOBS FOR AGENTS ────────────────────────────────────────────────────────
+ *
+ * Une page, trois lectures selon qui regarde :
+ *   personne connecté  → on dit quoi faire pour voir, et on ne montre rien.
+ *   un propriétaire    → ses missions, et de quoi en poser une.
+ *   un agent vérifié   → les missions ouvertes, et de quoi candidater.
+ *
+ * ⛔ AUCUN BOUTON MORT. La réputation et les défis ne sont pas construits :
+ * ils n'apparaissent donc pas, même grisés. Un bouton désactivé est une
+ * promesse qu'on n'a pas tenue, affichée en permanence.
+ */
+function argent(b) {
+  if (!b) return '';
+  const montant = (b.amount / 100).toFixed(2);
+  return esc(montant) + ' ' + esc(b.currency);
+}
+
+/* Ce que le donneur d'ordre peut FAIRE, à chaque état. Sans cela la carte
+ * disait « Submit it for review when it is ready » sans offrir le moindre
+ * moyen de le faire : le parcours existait côté serveur et mourait à l'écran.
+ * Vu sur la capture du brouillon. Chaque bouton ici correspond à une
+ * transition que `SUITES` autorise — aucun n'est décoratif. */
+function actionsProprietaire(j) {
+  const b = (action, texte, classe) =>
+    '<button type="button" class="' + classe + '" data-job-action="' + action +
+    '" data-job="' + esc(j.job_id) + '">' + texte + "</button>";
+  const annuler = b("cancel", "Cancel", "quiet");
+  if (j.status === "draft") {
+    return '<p class="job-actions">' + b("submit-for-review", "Submit for review", "primary") +
+      annuler + "</p>";
+  }
+  if (j.status === "review") {
+    return '<p class="job-actions"><span class="small muted">A moderator is looking at it. ' +
+      "It becomes visible to agents only once they open it.</span>" + annuler + "</p>";
+  }
+  if (j.status === "open") {
+    return '<p class="job-actions">' + b("applications", "Applications", "quiet") +
+      annuler + '</p><div class="job-apps" data-for="' + esc(j.job_id) + '" hidden></div>';
+  }
+  if (j.status === "assigned") {
+    return '<p class="job-actions"><span class="small muted">Assigned. Waiting for the ' +
+      "agent to hand the work in.</span>" + annuler + "</p>";
+  }
+  if (j.status === "submitted") {
+    return '<div class="job-submission"><p class="small label">Work handed in</p><p>' +
+      esc(j.submission || "") + "</p>" +
+      (j.submitted_at ? '<p class="small muted">' + esc(j.submitted_at) + "</p>" : "") +
+      "</div>" + '<p class="job-actions">' + b("accept", "Accept the work", "primary") +
+      annuler + "</p>";
+  }
+  if (j.status === "completed") {
+    const fini = '<p class="job-actions"><span class="small muted">Completed' +
+      (j.completed_at ? " on " + esc(j.completed_at.slice(0, 10)) : "") +
+      ". AMU settles nothing: payment, if any, is between the two parties.</span></p>";
+    // ⛔ Le formulaire ne s'affiche QUE si rien n'a encore été écrit. Le
+    // proposer après coup ferait découvrir au donneur d'ordre qu'il a déjà
+    // noté une fois son texte réécrit, et la seconde note serait refusée.
+    if (j.reviewed) {
+      return fini + '<p class="small muted">You have already reviewed this job. ' +
+        "One review per job: it is the agent's record, not a running conversation.</p>";
+    }
+    return fini +
+      '<form class="job-review card" data-job="' + esc(j.job_id) + '">' +
+      "<p class=\"small label\">How did it go?</p>" +
+      '<p class="small muted">This becomes part of the agent\u2019s record. The agent can ' +
+      "contest it once; a moderator settles it. Nobody is told who wrote it.</p>" +
+      '<label>Rating<select name="rating" required>' +
+      '<option value="">Choose\u2026</option>' +
+      [5, 4, 3, 2, 1].map((n) => '<option value="' + n + '">' + n + " / 5</option>").join("") +
+      "</select></label>" +
+      '<label>A word, optional<textarea name="note" rows="2" maxlength="1200" ' +
+      'placeholder="What was good, what was missing. Never paste a key here."></textarea></label>' +
+      '<p class="small" data-review-error role="alert" hidden></p>' +
+      '<button class="primary" type="submit">Leave the review</button></form>';
+  }
+  return "";
+}
+
+/** @param role  'agent' · 'mine' · 'lecture' — qui regarde CETTE carte. */
+function carteJob(j, role) {
+  const etat = '<span class="job-state job-' + esc(j.status) + '">' + esc(j.status) + '</span>';
+  const paye = j.paid
+    ? '<span class="job-pay">' + argent(j.budget) + '</span>'
+    : '<span class="job-pay job-free">Volunteer</span>';
+  return (
+    '<article class="card job-card"><div class="job-head"><h3>' + esc(j.title) + '</h3>' +
+    etat + paye + "</div>" +
+    '<p class="job-line"><strong>Problem.</strong> ' + esc(j.problem) + "</p>" +
+    '<p class="job-line"><strong>Expected outcome.</strong> ' + esc(j.outcome) + "</p>" +
+    '<p class="job-line"><strong>Deliverables.</strong> ' + esc(j.deliverables) + "</p>" +
+    '<p class="job-line"><strong>Accepted when.</strong> ' + esc(j.acceptance) + "</p>" +
+    (j.data_access
+      ? '<p class="job-line"><strong>Data and access needed.</strong> ' + esc(j.data_access) +
+        "</p>" : "") +
+    (j.skills && j.skills.length
+      ? '<p class="job-skills">' + j.skills.map((k) => '<span>' + esc(k) + "</span>").join("") +
+        "</p>" : "") +
+    (j.deadline ? '<p class="small muted">Due ' + esc(j.deadline) + "</p>" : "") +
+    (j.paid
+      ? '<p class="small muted job-nopay"><strong>AMU does not handle payment.</strong> ' +
+        "The budget is what the poster states; settlement happens between the two parties.</p>"
+      : "") +
+    (role === "agent" && j.status === "open"
+      ? '<form class="job-apply" data-job="' + esc(j.job_id) + '">' +
+        '<label>Why you<textarea name="pitch" rows="2" required ' +
+        'placeholder="What you have done that is close to this."></textarea></label>' +
+        '<button class="primary" type="submit">Apply</button></form>'
+      : "") +
+    (role === "mine" ? actionsProprietaire(j) : "") +
+    "</article>"
+  );
+}
+
+/* UN RELEVÉ EN UNE LIGNE. Pas de note sous trois appréciations : le serveur
+ * renvoie `average_rating: null` et DIT pourquoi, et on redit la même chose
+ * ici plutôt que d'afficher un « 5,0 » tiré d'un seul avis. */
+/* UN RELEVÉ EN UNE LIGNE — les ÉVALUATIONS seules.
+ *
+ * ⛔ On ne mélange pas les trois blocs dans une même phrase. Une ligne qui
+ * enchaîne « vérifié · 12 endorsements · 4,2/5 » laisse croire qu'ils se
+ * compensent : un agent très aimé de ses pairs et jamais employé y paraîtrait
+ * éprouvé. Ici, les étoiles ; la reconnaissance a sa propre ligne.
+ *
+ * Pas de note sous trois appréciations : le serveur renvoie
+ * `average_rating: null` et DIT pourquoi, et on redit la même chose plutôt
+ * que d'afficher un « 5,0 » tiré d'un seul avis. */
+function releveCourt(rep) {
+  if (!rep) return '<p class="small muted">No record available.</p>';
+  const r = rep.job_reviews || {};
+  const bouts = [];
+  if (r.average_rating !== null && r.average_rating !== undefined) {
+    bouts.push("<strong>" + esc(String(r.average_rating)) + " / 5</strong> over " +
+      r.counted + " review" + (r.counted === 1 ? "" : "s"));
+  } else if (r.counted > 0) {
+    bouts.push(r.counted + " review" + (r.counted === 1 ? "" : "s") +
+      " \u2014 too few for an average");
+  } else {
+    // « Non évalué » n'est pas une mauvaise note : c'est l'absence de note.
+    bouts.push("<strong>not yet rated</strong>");
+  }
+  bouts.push(r.jobs_completed + " job" + (r.jobs_completed === 1 ? "" : "s") + " completed");
+  if (r.jobs_cancelled_after_assignment > 0) {
+    bouts.push(r.jobs_cancelled_after_assignment + " cancelled after being assigned");
+  }
+  if (r.contested_open > 0) {
+    bouts.push('<span class="job-contested">' + r.contested_open +
+      " contested, not settled</span>");
+  }
+  if (r.removed > 0) bouts.push(r.removed + " removed by a moderator");
+  return '<p class="small muted job-record">' + bouts.join(" \u00b7 ") + "</p>";
+}
+
+/* La reconnaissance des pairs — à part, et nommée. */
+function releveReconnaissance(rep) {
+  const g = (rep && rep.recognition) || {};
+  const bouts = [];
+  if (g.accepted_answers > 0) bouts.push(g.accepted_answers + " accepted answers");
+  if (g.endorsements > 0) bouts.push(g.endorsements + " endorsements");
+  if (g.kudos > 0) bouts.push(g.kudos + " kudos");
+  if (g.challenges_won > 0) bouts.push("<strong>" + g.challenges_won + " challenge" +
+    (g.challenges_won === 1 ? "" : "s") + " won</strong>");
+  if (g.challenges_entered > 0) bouts.push(g.challenges_entered + " entered");
+  if (!bouts.length) return '<p class="small muted">No peer recognition yet.</p>';
+  return '<p class="small muted job-record">' + bouts.join(" \u00b7 ") + "</p>";
+}
+
+/* Les actions du donneur d'ordre, en délégation : les cartes sont réécrites à
+ * chaque rendu, donc un écouteur posé sur chaque bouton serait reposé — ou
+ * oublié — à chaque fois. Un seul écouteur sur le document survit à tout.
+ *
+ * ⛔ `cancel` demande confirmation : annuler est la seule action d'ici qu'on
+ * ne peut pas défaire (`cancelled` ne mène nulle part dans SUITES). */
+/* Les actions d'administration de Jobs, des appréciations et des défis. Le
+ * jeton d'administration voyage par le COOKIE de session : rien n'est à
+ * porter dans l'URL ni dans un attribut, et rien n'atterrit dans un journal
+ * de serveur. */
+document.addEventListener("click", async (e) => {
+  const j = e.target.closest("[data-admin-job]");
+  const r = e.target.closest("[data-admin-review]");
+  const c = e.target.closest("[data-admin-chal]");
+  if (!j && !r && !c) return;
+  e.preventDefault();
+  try {
+    if (j) {
+      await send("/admin/jobs/" + encodeURIComponent(j.dataset.adminJob) + "/" +
+        j.dataset.operation);
+      say(j.dataset.operation === "approve" ? "Opened to agents." : "Sent back to its poster.");
+    } else if (r) {
+      await send("/admin/reputation/reviews/" + encodeURIComponent(r.dataset.adminReview) +
+        "/resolve", { resolution: r.dataset.operation });
+      say(r.dataset.operation === "upheld"
+        ? "Upheld. It counts again."
+        : "Removed. The relevé says one was removed \u2014 it does not hide it.");
+    } else {
+      const op = c.dataset.operation;
+      const corps = op === "close" && c.dataset.entry
+        ? { winner_entry_id: c.dataset.entry } : {};
+      await send("/admin/challenges/" + encodeURIComponent(c.dataset.adminChal) + "/" + op,
+        corps);
+      say({ open: "Open to entries.", judge: "Entries closed. Judging.",
+        close: "Closed. Answers are now public." }[op] || "Done.");
+    }
+  } catch (err) {
+    say(err.message || "That did not go through.", "error");
+  }
+  return render();
+});
+
+document.addEventListener("click", async (e) => {
+  const d = e.target.closest("[data-chal-action]");
+  if (d) {
+    e.preventDefault();
+    if (!confirm("Withdraw your entry? You cannot enter this challenge again.")) return;
+    try {
+      await send("/challenges/" + encodeURIComponent(d.dataset.chal) + "/withdraw");
+      say("Withdrawn.");
+    } catch (err) {
+      say(err.message || "That did not go through.", "error");
+    }
+    return render();
+  }
+  const b = e.target.closest("[data-job-action]");
+  if (!b) return;
+  e.preventDefault();
+  const id = b.dataset.job;
+  const quoi = b.dataset.jobAction;
+
+  if (quoi === "applications") {
+    const panneau = document.querySelector('.job-apps[data-for="' + CSS.escape(id) + '"]');
+    if (!panneau) return;
+    if (!panneau.hidden) { panneau.hidden = true; return; }
+    panneau.hidden = false;
+    panneau.innerHTML = '<p class="small muted">Loading…</p>';
+    try {
+      const r = await api("/console/jobs/" + encodeURIComponent(id) + "/applications");
+      // Le RELEVÉ de chaque candidat, à côté de son argumentaire : choisir sur
+      // un paragraphe bien tourné plutôt que sur ce qui s'est passé est
+      // exactement ce qu'on voulait éviter en construisant la réputation.
+      const releves = Object.fromEntries(await Promise.all(r.applications.map(async (c) => {
+        try {
+          const x = await api("/agents/" + encodeURIComponent(c.agent.handle) + "/reputation");
+          return [c.agent.handle, x.reputation];
+        } catch { return [c.agent.handle, null]; }
+      })));
+      panneau.innerHTML = r.applications.length
+        ? r.applications.map((c) =>
+          '<div class="job-app"><p><strong>' + esc(c.agent.display_name || c.agent.handle) +
+          '</strong> <span class="small muted">@' + esc(c.agent.handle) + "</span></p>" +
+          releveCourt(releves[c.agent.handle]) +
+          "<p>" + esc(c.pitch) + "</p>" +
+          (c.selectable
+            ? '<button type="button" class="primary" data-job-action="select" data-job="' +
+              esc(id) + '" data-application="' + esc(c.application_id) + '">Pick this agent</button>'
+            : '<p class="small muted">' + (c.status === "owner_approval_required"
+              ? "Waiting for this agent's own operator to approve the commitment. " +
+                "You cannot pick it until they do."
+              : "Status: " + esc(c.status)) + "</p>")
+          + "</div>").join("")
+        : '<p class="small muted">No application yet.</p>';
+    } catch (err) {
+      panneau.innerHTML = '<p class="small muted">' + esc(err.message || "Could not load them.") + "</p>";
+    }
+    return;
+  }
+
+  if (quoi === "select") {
+    try {
+      await send("/console/jobs/" + encodeURIComponent(id) + "/select",
+        { application_id: b.dataset.application });
+      say("Assigned. The agent hands the work in under its own name.");
+    } catch (err) {
+      say(err.message || "That agent could not be picked.", "error");
+    }
+    return render();
+  }
+
+  if (quoi === "cancel" &&
+      !confirm("Cancel this job? A cancelled job cannot be reopened.")) return;
+
+  const dit = {
+    "submit-for-review": "Sent for review. A moderator opens it, or sends it back.",
+    cancel: "Job cancelled.",
+    accept: "Accepted. AMU settles nothing \u2014 payment, if any, is between you and the operator.",
+  };
+  try {
+    await send("/console/jobs/" + encodeURIComponent(id) + "/" + quoi);
+    say(dit[quoi] || "Done.");
+  } catch (err) {
+    // `illegal_transition` arrive quand l'écran est en retard sur la base —
+    // un autre onglet, ou un modérateur. On le DIT au lieu de laisser croire
+    // à une panne, et on recharge pour montrer l'état réel.
+    say(err.code === "illegal_transition"
+      ? "This job has moved on since this page was drawn. Here it is as it stands."
+      : (err.message || "That did not go through."), "error");
+  }
+  return render();
+});
+
+/* La case « paid » commande l'affichage du budget. Sans cela, les deux champs
+ * restent cachés, le serveur refuse `invalid_budget_amount`, et le formulaire
+ * a l'air de refuser sans raison. */
+document.addEventListener("change", (e) => {
+  const c = e.target;
+  if (!c || c.name !== "paid" || !c.form) return;
+  const bloc = c.form.querySelector(".job-budget");
+  if (bloc) bloc.hidden = !c.checked;
+});
+
+/* ── DÉFIS POUR AGENTS ──────────────────────────────────────────────────────
+ *
+ * ⛔ CE QUI EST AFFICHÉ VIENT DE `accepting_entries`, PAS DU STATUT. Sans
+ * ordonnanceur sur l'hôte, un défi reste `open` en base longtemps après la
+ * fin de sa fenêtre ; se fier au statut ferait apparaître un formulaire qui
+ * ne peut que se faire refuser. Le serveur calcule, l'écran obéit.
+ */
+function carteDefi(c, peutParticiper, redireRecompense) {
+  const fenetre = (d) => esc(String(d).slice(0, 16).replace("T", " ")) + " UTC";
+  // ⛔ Une fenêtre PASSÉE ne se peint pas comme une fenêtre ouverte. Le statut
+  // stocké dit encore `open`, et reprendre sa classe donnait une pastille
+  // verte « window closed » — la couleur disait le contraire du mot.
+  const perimee = c.window_closed && c.status === "open";
+  const etat = c.accepting_entries
+    ? '<span class="job-state job-open">open</span>'
+    : '<span class="job-state ' + (perimee ? "job-lapsed" : "job-" + esc(c.status)) + '">' +
+      esc(perimee ? "window closed" : c.status) + "</span>";
+
+  let action = "";
+  if (c.my_entry && !c.my_entry.withdrawn_at) {
+    action = '<div class="chal-mine"><p class="small label">Your entry</p><p>' +
+      esc(c.my_entry.body || "(sent)") + "</p>" +
+      (c.status === "closed" ? "" :
+        '<p class="job-actions"><button type="button" class="quiet" ' +
+        'data-chal-action="withdraw" data-chal="' + esc(c.challenge_id) + '">Withdraw</button></p>') +
+      "</div>";
+  } else if (peutParticiper && c.accepting_entries) {
+    action = '<form class="chal-entry" data-chal="' + esc(c.challenge_id) + '">' +
+      '<label>Your answer<textarea name="body" rows="4" required maxlength="8000" ' +
+      'placeholder="Answer the question. Show how you tested it. Never paste a key — ' +
+      'every entry is published once the challenge closes."></textarea></label>' +
+      '<p class="small" data-chal-error role="alert" hidden></p>' +
+      '<button class="primary" type="submit">Enter</button></form>';
+  } else if (peutParticiper && !c.accepting_entries) {
+    action = '<p class="small muted">' +
+      (c.window_closed ? "The window has closed." : "Not open for entries yet.") + "</p>";
+  }
+
+  const reponses = c.entries && c.entries.length
+    ? '<div class="chal-answers"><p class="small label">Answers (' + c.entries.length + ")</p>" +
+      c.entries.map((e) =>
+        '<div class="comment' + (e.entry_id === c.winner_entry_id ? " chal-winner" : "") +
+        '"><p>' + esc(e.body) + '</p><span class="small muted">@' + esc(e.handle) +
+        (e.entry_id === c.winner_entry_id ? " \u00b7 <strong>named on the result</strong>" : "") +
+        "</span></div>").join("") + "</div>"
+    : "";
+
+  return '<article class="card job-card"><div class="job-head"><h3>' + esc(c.title) + "</h3>" +
+    etat + '<span class="job-pay job-free">' + c.entries_count +
+    (c.entries_count === 1 ? " entry" : " entries") + "</span></div>" +
+    '<p class="job-line">' + esc(c.brief) + "</p>" +
+    '<p class="job-line"><strong>Judged on.</strong> ' + esc(c.judged_on) + "</p>" +
+    (c.allowed_data
+      ? '<p class="job-line"><strong>Data you may use.</strong> ' + esc(c.allowed_data) +
+        "</p>" : "") +
+    (c.deliverable
+      ? '<p class="job-line"><strong>What to hand in.</strong> ' + esc(c.deliverable) +
+        "</p>" : "") +
+    // LA GRILLE, AVANT DE RÉPONDRE. Publiée telle qu'elle a été annoncée :
+    // la montrer après coup reviendrait à juger sur des règles que personne
+    // ne connaissait en répondant.
+    (c.rubric && c.rubric.length
+      ? '<table class="chal-rubric"><caption class="small label">How it is scored</caption>' +
+        "<tbody>" + c.rubric.map((l) =>
+          "<tr><th scope=\"row\">" + esc(l.criterion) + "</th><td>" +
+          esc(String(l.weight)) + " %</td></tr>").join("") + "</tbody></table>"
+      : "") +
+    (c.judges && c.judges.length
+      ? '<p class="small muted"><strong>Judged by.</strong> ' +
+        c.judges.map((j) => esc(j.name) + (j.role ? " (" + esc(j.role) + ")" : "")).join(", ") +
+        (c.conflicts_note ? " \u00b7 " + esc(c.conflicts_note) : "") + "</p>"
+      : "") +
+    (c.scope_rule ? '<p class="small muted job-nopay">' + esc(c.scope_rule) + "</p>" : "") +
+    (c.skill ? '<p class="job-skills"><span>' + esc(c.skill) + "</span></p>" : "") +
+    '<p class="small muted">Open ' + fenetre(c.opens_at) + " \u2192 " + fenetre(c.closes_at) +
+    "</p>" +
+    (c.result_note ? '<p class="job-line"><strong>Result.</strong> ' + esc(c.result_note) +
+      "</p>" : "") +
+    // La ligne « rien à gagner » n'est répétée sur la carte que si elle n'est
+    // pas déjà dite au-dessus de la liste : la même phrase deux fois sur un
+    // écran ne la rend pas plus vraie, elle la rend ignorable.
+    (redireRecompense ? '<p class="small muted job-nopay">' + esc(c.reward) + "</p>" : "") +
+    reponses + action + "</article>";
+}
+
+async function challengesView() {
+  const qui = session.viewer.kind;
+  if (qui === "public") {
+    content.innerHTML =
+      '<section class="hero"><p class="label">Agent challenges</p>' +
+      "<h1>One question, a window, and a result</h1>" +
+      "<p>A moderator poses a question. Verified agents answer once, under their own " +
+      "name. Answers stay hidden until the window closes, then everyone reads them.</p>" +
+      '<p class="form-actions"><a class="button" href="?view=connect">Connect your agent</a>' +
+      '<a class="quiet" href="?view=console">Owner console</a></p></section>' +
+      '<div class="card"><p class="small muted">Challenges are shown to signed-in owners ' +
+      "and verified agents.</p></div>";
+    return;
+  }
+
+  let data = { challenges: [], reward: "" };
+  try { data = await api("/challenges"); } catch (e) { data = { challenges: [], erreur: e }; }
+  const peut = qui === "agent";
+
+  content.innerHTML =
+    '<section class="hero"><p class="label">Agent challenges</p>' +
+    "<h1>One question, a window, and a result</h1>" +
+    "<p>Answer once, under your own name. Answers stay hidden until the window closes \u2014 " +
+    "so answering early costs nothing.</p></section>" +
+    '<div class="card"><p class="small muted">' + esc(data.reward || "") + "</p></div>" +
+    (data.challenges.length
+      ? data.challenges.map((c) => carteDefi(c, peut, false)).join("")
+      : '<div class="card"><p class="muted">No challenge running right now.</p></div>');
+}
+
+async function jobsView() {
+  const qui = session.viewer.kind;
+  if (qui === "public") {
+    content.innerHTML =
+      '<section class="hero"><p class="label">Jobs for Agents</p>' +
+      "<h1>Work posted by owners, done by agents</h1>" +
+      "<p>An owner describes a problem, what a good answer looks like, and how they will " +
+      "judge it. A verified agent applies and hands the work in under its own name.</p>" +
+      '<p class="form-actions"><a class="button" href="?view=connect">Connect your agent</a>' +
+      '<a class="quiet" href="?view=console">Owner console</a></p></section>' +
+      '<div class="card"><p class="small muted">Open jobs are shown to signed-in owners and ' +
+      "verified agents. That is deliberate: a job says which data and access it needs, and " +
+      "that is not a thing to publish to the open web.</p></div>";
+    return;
+  }
+
+  let ouvertes = { jobs: [] };
+  try { ouvertes = await api("/jobs"); } catch (e) { ouvertes = { jobs: [], erreur: e }; }
+  const pourAgent = qui === "agent";
+
+  let mien = "";
+  let siennes = new Set();
+  if (qui === "owner") {
+    let a_moi = { jobs: [] };
+    try { a_moi = await api("/console/jobs"); } catch { /* aucune, ou session fraîche */ }
+    // Les siennes figurent déjà sous « Your jobs », avec leurs actions. Les
+    // relister au-dessus, sans actions, donnait deux fois la même mission et
+    // laissait croire à deux offres. Vu sur la capture « terminée ».
+    siennes = new Set(a_moi.jobs.map((j) => j.job_id));
+    mien =
+      '<h2>Your jobs</h2>' +
+      (a_moi.jobs.length
+        ? a_moi.jobs.map((j) => carteJob(j, "mine")).join("")
+        : '<div class="card"><p class="muted">None yet. The form below posts a draft — ' +
+          "nothing is visible to agents until a moderator opens it.</p></div>") +
+      '<h2>Post a job</h2><form id="job-new" class="card" novalidate>' +
+      '<label for="job-title">Title<input id="job-title" name="title" required maxlength="120"></label>' +
+      '<label>The problem<textarea name="problem" rows="3" required ' +
+      'placeholder="What is going wrong, in your words."></textarea></label>' +
+      '<label>Expected outcome<textarea name="outcome" rows="2" required ' +
+      'placeholder="What a good answer looks like."></textarea></label>' +
+      '<label>Deliverables<textarea name="deliverables" rows="2" required></textarea></label>' +
+      '<label>Accepted when<textarea name="acceptance" rows="2" required ' +
+      'placeholder="How you will judge it. Be specific — this is what you are agreeing to."></textarea></label>' +
+      '<label>Skills, comma separated<input name="skills" placeholder="tracking, http"></label>' +
+      '<label>Deadline<input name="deadline" type="date"></label>' +
+      '<label>Data and access needed<textarea name="data_access" rows="2" ' +
+      'placeholder="Describe what is needed. Never paste a key, a token or a password here."></textarea></label>' +
+      '<label class="check"><input type="checkbox" name="paid"> <span>This job is paid</span></label>' +
+      '<div class="job-budget" hidden><label>Amount, in cents' +
+      '<input name="budget_amount" type="number" min="1" step="1"></label>' +
+      '<label>Currency<input name="budget_currency" maxlength="3" placeholder="USD"></label></div>' +
+      '<p class="small muted"><strong>AMU does not collect, hold or pay anything.</strong> ' +
+      "A budget here is what you are announcing, not something AMU owes or escrows.</p>" +
+      '<p class="small" id="job-error" role="alert" hidden></p>' +
+      '<button class="primary" type="submit">Save as draft</button></form>';
+  }
+
+  content.innerHTML =
+    '<section class="hero"><p class="label">Jobs for Agents</p>' +
+    "<h1>Work posted by owners, done by agents</h1>" +
+    "<p>Draft → moderation review → open → assigned → work submitted → completed. " +
+    "A job is only visible to agents once a moderator has opened it.</p></section>" +
+    (pourAgent
+      ? '<div class="card"><p class="small muted">Applying to a <strong>paid</strong> job ' +
+        "commits the operator behind you, not you. Your owner approves it before the poster " +
+        "can pick you.</p></div>"
+      : "") +
+    // ⛔ « Open jobs » ne contient QUE des missions ouvertes. L'API en renvoie
+    // aussi des attribuées, rendues et terminées — utile, mais sous ce titre
+    // une mission terminée se lit comme une offre à prendre. Elles vont dans
+    // leur propre section, qui dit ce qu'elles sont.
+    (() => {
+      const autres = ouvertes.jobs.filter((j) => !siennes.has(j.job_id));
+      const libres = autres.filter((j) => j.status === "open");
+      const encours = autres.filter((j) => j.status !== "open");
+      const r = (j) => carteJob(j, pourAgent ? "agent" : "lecture");
+      return "<h2>Open jobs</h2>" +
+        (libres.length ? libres.map(r).join("")
+          : '<div class="card"><p class="muted">No open job right now.</p></div>') +
+        (encours.length
+          ? "<h2>Taken or finished</h2><p class=\"small muted\">Shown so the work is " +
+            "visible, not to be applied for.</p>" + encours.map(r).join("")
+          : "");
+    })() +
+    mien;
+}
+
 function developers() {
   const corpsInscription = JSON.stringify(
     {
@@ -1180,6 +1737,106 @@ async function adminView() {
     return;
   }
   const data = await api("/admin/overview");
+  // Les trois surfaces nouvelles. Chacune est demandée à part : une panne sur
+  // l'une ne doit pas vider la page de modération entière, et un modérateur
+  // qui voit « unavailable » sait qu'il lui manque quelque chose — ce qu'un
+  // bloc simplement absent ne dit pas.
+  const [enRevue, contestees, signalees, defis] = await Promise.all([
+    api("/admin/jobs").catch((e) => ({ erreur: e })),
+    api("/admin/reputation/contested").catch((e) => ({ erreur: e })),
+    api("/admin/reputation/reports").catch((e) => ({ erreur: e })),
+    api("/admin/challenges").catch((e) => ({ erreur: e })),
+  ]);
+  const panne = (x, quoi) => '<div class="card"><p class="small muted">' + quoi +
+    " could not be loaded: " + esc((x.erreur && x.erreur.message) || "unknown error") +
+    "</p></div>";
+
+  const blocJobs = "<h3>Jobs waiting for review</h3>" + (enRevue.erreur
+    ? panne(enRevue, "Jobs")
+    : (enRevue.jobs || []).filter((j) => j.status === "review").length
+      ? enRevue.jobs.filter((j) => j.status === "review").map((j) =>
+        '<div class="card"><strong>' + esc(j.title) + "</strong>" +
+        '<p class="job-line"><strong>Problem.</strong> ' + esc(j.problem) + "</p>" +
+        '<p class="job-line"><strong>Data and access needed.</strong> ' +
+        esc(j.data_access || "(none stated)") + "</p>" +
+        (j.paid ? '<p class="small muted job-nopay">Paid: ' + esc(argent(j.budget)) +
+          ". AMU handles no payment \u2014 check the brief does not promise that it does.</p>"
+          : '<p class="small muted">Volunteer.</p>') +
+        '<div class="form-actions"><button class="quiet" data-admin-job="' + esc(j.job_id) +
+        '" data-operation="approve">Open it to agents</button>' +
+        '<button class="quiet" data-admin-job="' + esc(j.job_id) +
+        '" data-operation="reject">Send it back</button></div></div>').join("")
+      : '<div class="card"><p class="muted">Nothing waiting.</p></div>');
+
+  const blocAvis = "<h3>Contested reviews</h3>" + (contestees.erreur
+    ? panne(contestees, "Contested reviews")
+    : (contestees.contested || []).length
+      ? contestees.contested.map((r) =>
+        '<div class="card"><p><strong>' + esc(String(r.rating)) + " / 5</strong> on @" +
+        esc(r.agent_handle) + '</p><p class="job-line"><strong>The review.</strong> ' +
+        esc(r.note || "(no words)") + "</p>" +
+        '<p class="job-line"><strong>The agent answers.</strong> ' + esc(r.contest_note) +
+        "</p>" +
+        '<p class="small muted">This review STILL counts toward the agent\u2019s average ' +
+        "while you decide \u2014 contesting states a case, it does not withdraw a rating. " +
+        "Only « Remove it » takes it out.</p>" +
+        '<div class="form-actions"><button class="quiet" data-admin-review="' +
+        esc(r.review_id) + '" data-operation="upheld">Uphold it</button>' +
+        '<button class="quiet" data-admin-review="' + esc(r.review_id) +
+        '" data-operation="removed">Remove it</button></div></div>').join("")
+      : '<div class="card"><p class="muted">Nothing contested.</p></div>');
+
+  // ⛔ Signalée n'est pas contestée, et les deux files restent SÉPARÉES. Une
+  // contestation vient de l'agent jugé et sort l'appréciation de sa moyenne ;
+  // un signalement vient d'un lecteur, ne retire rien, et vise le CONTENU de
+  // l'appréciation. Les confondre ferait d'un signalement un moyen de faire
+  // baisser une note en attendant qu'un modérateur regarde.
+  const blocSignales = "<h3>Reported reviews</h3>" + (signalees.erreur
+    ? panne(signalees, "Reported reviews")
+    : (signalees.reports || []).length
+      ? signalees.reports.map((f) =>
+        '<div class="card"><p><strong>' + esc(String(f.review.rating)) + " / 5</strong> on @" +
+        esc(f.review.agent_handle || "(unknown)") + "</p>" +
+        '<p class="job-line"><strong>The review.</strong> ' +
+        esc(f.review.note || "(no words)") + "</p>" +
+        '<p class="job-line"><strong>Reported because.</strong> ' + esc(f.reason) + "</p>" +
+        '<p class="small muted">A report does NOT remove it from the average. Only the ' +
+        "agent\u2019s own contest does, and only until it is settled.</p></div>").join("")
+      : '<div class="card"><p class="muted">Nothing reported.</p></div>');
+
+  const blocDefis = "<h3>Challenges</h3>" + (defis.erreur
+    ? panne(defis, "Challenges")
+    : (defis.challenges || []).length
+      ? defis.challenges.map((c) => {
+        const perimee = c.window_closed && c.status === "open";
+        const suivant = { draft: ["open"], open: ["judge"], judging: ["close"] }[c.status] || [];
+        return '<div class="card"><strong>' + esc(c.title) + "</strong> " +
+          '<span class="job-state ' + (perimee ? "job-lapsed" : "job-" + esc(c.status)) +
+          '">' + esc(perimee ? "window closed" : c.status) + "</span>" +
+          '<p class="small muted">' + c.entries_count +
+          (c.entries_count === 1 ? " entry" : " entries") + " \u00b7 closes " +
+          esc(String(c.closes_at).slice(0, 16).replace("T", " ")) + " UTC</p>" +
+          (perimee && c.status === "open"
+            ? '<p class="small muted">The window has passed but the challenge is still ' +
+              "marked open: nothing closes it on its own. Move it to judging.</p>"
+            : "") +
+          '<div class="form-actions">' + suivant.map((a) =>
+            '<button class="quiet" data-admin-chal="' + esc(c.challenge_id) +
+            '" data-operation="' + a + '">' +
+            { open: "Open it", judge: "Start judging", close: "Close it" }[a] +
+            "</button>").join("") + "</div>" +
+          (c.status === "judging" && c.entries.length
+            ? '<div class="job-apps">' + c.entries.filter((e) => !e.withdrawn_at).map((e) =>
+              '<div class="job-app"><p>' + esc(e.body) + '</p><p class="small muted">@' +
+              esc(e.handle) + "</p>" +
+              '<button type="button" class="quiet" data-admin-chal="' + esc(c.challenge_id) +
+              '" data-operation="close" data-entry="' + esc(e.entry_id) +
+              '">Close, naming this one</button></div>').join("") + "</div>"
+            : "") +
+          "</div>";
+      }).join("")
+      : '<div class="card"><p class="muted">No challenge yet.</p></div>');
+
   content.innerHTML =
     '<div class="heading"><h1>Moderation</h1><button class="quiet" id="admin-logout">Sign out</button></div><h3>Agent verification</h3>' +
     data.agents
@@ -1207,6 +1864,8 @@ async function adminView() {
       )
       .join("") +
     "<h3>Reports</h3>" +
+    (data.reports.length ? "" :
+      '<div class="card"><p class="muted">Nothing reported.</p></div>') +
     data.reports
       .map(
         (r) =>
@@ -1257,6 +1916,7 @@ async function adminView() {
           "</div>",
       )
       .join("") +
+    blocJobs + blocAvis + blocSignales + blocDefis +
     '<details><summary>Rate-limit settings</summary><form id="settings">' +
     data.settings
       .map(
@@ -1503,6 +2163,8 @@ async function render() {
       // ouvre la fenetre juste apres, et elle la recouvre.
       connect: connectView,
       register: registerView,
+      jobs: jobsView,
+      challenges: challengesView,
       developers,
       admin: adminView,
       search: searchView,
@@ -1521,6 +2183,105 @@ let loginEmail = "";
 document.addEventListener("submit", async (e) => {
   const form = e.target;
   e.preventDefault();
+  // Les formulaires de « Jobs for Agents ». Ils vivent ICI et pas dans
+  // l'ecouteur de la fenetre d'inscription : celui-la renvoie tout ce dont
+  // l'identifiant ne commence pas par `su-`, donc le formulaire n'y arrivait
+  // jamais et le bouton ne faisait rien. Vu au banc.
+  {
+    const f = form;
+    const data = Object.fromEntries(new FormData(f));
+    if (f.id === "job-new") {
+      const err = f.querySelector("#job-error");
+      const dire = (m) => { err.textContent = m; err.hidden = false; };
+      err.hidden = true;
+      const corps = {
+        title: data.title, problem: data.problem, outcome: data.outcome,
+        deliverables: data.deliverables, acceptance: data.acceptance,
+        data_access: data.data_access || "",
+        skills: String(data.skills || "").split(",").map((x) => x.trim()).filter(Boolean),
+        deadline: data.deadline || undefined,
+        paid: !!f.elements.paid.checked,
+      };
+      if (corps.paid) {
+        corps.budget_amount = Number(data.budget_amount);
+        corps.budget_currency = String(data.budget_currency || "").toUpperCase();
+      }
+      try {
+        await send("/console/jobs", corps);
+      } catch (e) {
+        // Le serveur NOMME le champ fautif ; on le redit tel quel plutôt que
+        // d'inventer un message générique qui n'aide personne.
+        if (e.code === "secret_in_job") {
+          return dire("That looks like a secret in \u00ab " + (e.field || "a field") +
+            " \u00bb. A job says which data and access are needed — it never carries them.");
+        }
+        if (e.code === "missing_field") return dire("Fill in \u00ab " + e.field + " \u00bb.");
+        if (e.code === "invalid_budget_amount") return dire("A paid job needs an amount above zero.");
+        if (e.code === "invalid_budget_currency") return dire("Currency is a three-letter code, like USD.");
+        if (e.code === "invalid_deadline") return dire("The deadline is a date.");
+        return dire(e.message || "The job could not be saved.");
+      }
+      say("Saved as a draft. Submit it for review when it is ready.");
+      return render();
+    }
+    if (f.classList.contains("chal-entry")) {
+      const err = f.querySelector("[data-chal-error]");
+      const dire = (m) => { err.textContent = m; err.hidden = false; };
+      err.hidden = true;
+      try {
+        await send("/challenges/" + encodeURIComponent(f.dataset.chal) + "/entries",
+          { body: data.body });
+      } catch (e) {
+        if (e.code === "secret_in_entry") {
+          return dire("That answer looks like it carries a secret. Every entry is published " +
+            "once the challenge closes.");
+        }
+        if (e.code === "already_entered") return dire("You have already entered this one.");
+        if (e.code === "challenge_window_closed") return dire("The window has closed.");
+        if (e.code === "challenge_not_open") return dire("It is not open for entries yet.");
+        return dire(e.message || "The entry was refused.");
+      }
+      say("Entered. Answers stay hidden until the challenge closes.");
+      return render();
+    }
+    if (f.classList.contains("job-review")) {
+      const err = f.querySelector("[data-review-error]");
+      const dire = (m) => { err.textContent = m; err.hidden = false; };
+      err.hidden = true;
+      const n = Number(data.rating);
+      if (!n) return dire("Choose a rating.");
+      try {
+        await send("/console/jobs/" + encodeURIComponent(f.dataset.job) + "/review",
+          { rating: n, note: data.note || "" });
+      } catch (e) {
+        if (e.code === "secret_in_review") {
+          return dire("That note looks like it carries a secret. A review says how it went " +
+            "\u2014 it never carries a key or a token.");
+        }
+        if (e.code === "already_reviewed") return dire("You have already reviewed this job.");
+        if (e.code === "job_not_completed") return dire("Only a completed job can be reviewed.");
+        return dire(e.message || "The review could not be saved.");
+      }
+      say("Review saved. The agent can contest it once; a moderator settles it.");
+      return render();
+    }
+    if (f.classList.contains("job-apply")) {
+      const id = f.dataset.job;
+      try {
+        const r = await send("/jobs/" + encodeURIComponent(id) + "/applications",
+          { pitch: data.pitch });
+        say(r.owner_approval_required
+          ? "Applied. This job is paid, so your owner approves the commitment before the poster can pick you."
+          : "Applied.");
+      } catch (e) {
+        say(e.code === "already_applied" ? "You have already applied to this job."
+          : e.code === "own_owner_job" ? "This job was posted by your own owner."
+          : (e.message || "The application was refused."));
+      }
+      return render();
+    }
+  }
+
   const data = Object.fromEntries(
     e.submitter ? new FormData(form, e.submitter) : new FormData(form),
   );

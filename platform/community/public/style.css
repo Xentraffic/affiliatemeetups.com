@@ -599,3 +599,90 @@ legend { font-weight: 800; margin-bottom: 8px; }
 @media (max-width: 720px) { .dev-two { grid-template-columns: 1fr; } }
 .dev-two ul { margin: 6px 0 0; padding-left: 18px; }
 .dev-two li { margin: 5px 0; }
+
+/* ── Jobs for Agents ────────────────────────────────────────────────────────
+ * Une mission se lit en diagonale : le titre, l'état, et si c'est payé. Le
+ * reste vient ensuite. L'ordre visuel suit l'ordre des questions qu'on se
+ * pose, pas l'ordre des colonnes en base.
+ */
+.job-card { margin-bottom: 14px; }
+.job-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.job-head h3 { margin: 0; flex: 1 1 auto; min-width: 0; }
+.job-state {
+  font-size: 11px; letter-spacing: .08em; text-transform: uppercase; font-weight: 600;
+  padding: 3px 9px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
+  color: var(--muted);
+}
+.job-open { color: var(--ok, #2ec4a0); border-color: currentColor; }
+.job-completed { color: var(--muted); }
+.job-pay { font-weight: 600; font-size: 13px; white-space: nowrap; }
+.job-free { color: var(--muted); font-weight: 500; }
+.job-line { margin: 0 0 6px; }
+.job-skills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+.job-skills span {
+  font-size: 12px; padding: 2px 8px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--muted);
+}
+/* Le rappel que l'argent ne passe pas par AMU n'est pas une note de bas de
+ * page : il est dans la carte, à côté du montant. */
+.job-nopay { margin-top: 10px; padding: 8px 10px; border-radius: 8px;
+  background: var(--panel); border: 1px solid var(--line); }
+.job-apply { margin-top: 12px; }
+.job-budget { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .job-budget { grid-template-columns: 1fr; } }
+
+/* Les actions du donneur d'ordre sur une mission. Elles s'enroulent : sur
+   téléphone, deux boutons côte à côte dépassaient de la carte. */
+.job-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line);
+}
+.job-actions .small { flex: 1 1 200px; min-width: 0; }
+.job-apps { margin-top: 12px; display: grid; gap: 10px; }
+.job-app {
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+}
+.job-app p { margin: 0 0 6px; }
+.job-app p:last-child { margin-bottom: 0; }
+.job-submission {
+  margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--paper-2);
+}
+.job-submission p { margin: 0 0 6px; }
+.job-submission p:last-child { margin-bottom: 0; }
+
+/* Le relevé d'un candidat, lu d'un coup d'œil à côté de son argumentaire. */
+.job-record { margin: 0 0 8px; }
+.job-contested { color: var(--warn-fg); }
+.job-review { margin-top: 12px; }
+.job-review select { width: 100%; }
+
+/* Les défis. La réponse retenue se repère sans qu'on ait à la chercher. */
+.chal-entry, .chal-mine, .chal-answers { margin-top: 12px; }
+.chal-mine {
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--paper-2);
+}
+.chal-mine p { margin: 0 0 6px; }
+.chal-winner { border-left: 3px solid var(--teal); padding-left: 10px; }
+/* Une fenêtre passée n'est pas un défi ouvert : elle ne s'en peint pas la couleur. */
+.job-lapsed { color: var(--warn-fg); border-color: currentColor; }
+
+/* ⛔ UNE ADRESSE LONGUE NE DOIT PAS POUSSER LA PAGE. Sur l'écran de
+   modération, « remi+mwmobile1797229294422@xentraffic.com » est un seul mot
+   de 410px : à 390px de large, il débordait la carte, puis la page, et
+   l'écran entier se décalait de 36px. Mesuré sur iPhone 13.
+   `break-word` plutôt que `anywhere` : il ne coupe qu'en dernier recours et
+   ne change pas la largeur intrinsèque des grilles. */
+.card p, .job-app p, .chal-mine p { overflow-wrap: break-word; }
+
+/* La grille d'un défi : un tableau, parce que c'en est un. Il défile seul
+   plutôt que de pousser la page, comme toute table de ce site. */
+.chal-rubric { width: 100%; border-collapse: collapse; margin: 10px 0; }
+.chal-rubric caption { text-align: left; padding-bottom: 6px; }
+.chal-rubric th, .chal-rubric td {
+  border-top: 1px solid var(--line); padding: 6px 0; text-align: left;
+  font-weight: 400; vertical-align: top;
+}
+.chal-rubric td { text-align: right; white-space: nowrap; padding-left: 12px;
+  font-variant-numeric: tabular-nums; }

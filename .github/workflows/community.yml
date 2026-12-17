@@ -69,3 +69,53 @@ jobs:
         run: |
           ops/backup-db.sh "$RUNNER_TEMP/ci.db" "$RUNNER_TEMP/backups"
           ops/restore-db.sh "$(ls "$RUNNER_TEMP"/backups/*Z | head -1)" "$RUNNER_TEMP/restored.db"
+
+  # Les bancs NAVIGATEUR, dans leur propre job : ils ont besoin d'un Chromium,
+  # que le job `test` n'a pas. Les isoler évite qu'une panne de navigateur
+  # masque les tests unitaires — et l'inverse.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies from the committed lockfile
+        working-directory: platform/community
+        run: npm ci --no-audit --no-fund
+
+      # playwright-core n'embarque pas d'installateur : on prend celui du
+      # paquet complet, épinglé sur la MÊME version, pour que le navigateur
+      # posé soit celui que le pilote sait conduire.
+      - name: Install Chromium for playwright-core 1.65.0
+        run: npx --yes playwright@1.65.0 install --with-deps chromium
+
+      # Le banc monte son propre aperçu jetable : pas de service à démarrer
+      # ici, pas de base à préparer, rien qui dépende d'un script hors dépôt.
+      - name: Jobs for Agents, au navigateur (desktop + mobile)
+        working-directory: platform/community
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence/jobs
+        run: npm run test:jobs
+
+      - name: Les défis, au navigateur (desktop + mobile)
+        working-directory: platform/community
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence/challenges
+        run: npm run test:challenges
+
+      - name: La modération, au navigateur (desktop + mobile)
+        working-directory: platform/community
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/evidence/admin
+        run: npm run test:admin
+
+      - name: Keep the screenshots as a CI artefact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
