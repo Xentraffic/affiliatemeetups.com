@@ -11,14 +11,21 @@
  * l'écran de modération. C'est délibéré — « préparer des exemples » ne veut
  * pas dire publier trois concours que personne n'a relus.
  *
- * ⛔ IL REFUSE DE TOURNER SUR LA PRODUCTION. Le chemin doit être donné, et ne
- * doit pas ressembler à la base de production. Les trois défis portent
- * « DEMO » dans leur titre : si l'un d'eux arrivait malgré tout sous les yeux
- * de quelqu'un, il se lit pour ce qu'il est.
+ * ⛔ IL REFUSE TOUTE BASE QUI EXISTE DÉJÀ — y compris un lien symbolique, même
+ * pendant, qui serait le moyen évident de le faire écrire ailleurs. Il exige un
+ * chemin ABSOLU, crée la base et la migre lui-même. Une base qui porte déjà des
+ * lignes n'est jamais touchée : le refus ne lit ni n'ouvre rien.
+ * Le contrôle de nom (« prod ») et NODE_ENV restent en défense de profondeur,
+ * mais ne prouvent rien : cf. revue DUKE du 2026-12-16, point O.
+ * Les trois défis portent « DEMO » dans leur titre : si l'un d'eux arrivait
+ * malgré tout sous les yeux de quelqu'un, il se lit pour ce qu'il est.
  *
  * Les données citées sont FICTIVES et publiées avec le brief. Aucun défi ne
  * demande de toucher à un site, un compte ou une API tiers.
  */
+const fs = require('node:fs');
+const path = require('node:path');
+const { migrate } = require('../lib/migrate');
 const { newId, nowIso } = require('../lib/ids');
 const { GRILLE_PROPOSEE, RIEN_HORS_PERIMETRE } = require('../lib/challenges');
 
@@ -91,13 +98,51 @@ function main() {
     console.error('usage: node ops/demo-challenges.js <chemin-de-base>');
     process.exit(2);
   }
-  // Un garde, pas une politesse : ce script écrit, et personne ne veut
-  // découvrir trois « DEMO » dans la base de production.
+  // ⛔ LA SEULE GARDE QUI TIENT : UNE BASE QUI EXISTE EST REFUSÉE.
+  //
+  // L'heuristique de nom ci-dessous ne prouve rien — la revue DUKE du
+  // 2026-12-16 (point O) l'a mesuré : aucun chemin documenté ne contient
+  // « prod », et STAGING.md demande explicitement NODE_ENV=production EN
+  // STAGING, donc cette variable ne distingue pas les deux. Elles restent en
+  // défense de profondeur, jamais comme protection principale.
+  //
+  // Ce script sème des EXEMPLES : il n'a aucune raison de toucher une base qui
+  // porte déjà des lignes. Il en crée donc une neuve et la migre lui-même,
+  // exactement comme ops/preview-fixtures.js.
+  if (!path.isAbsolute(chemin)) {
+    console.error('REFUS : donne un chemin ABSOLU, pour qu\'il n\'y ait aucun doute sur la cible.');
+    process.exit(2);
+  }
+  // `lstat` et NON `existsSync` : un lien symbolique, même pendant, est refusé
+  // pour lui-même. `existsSync` suit le lien et répondrait « non » sur un lien
+  // pendant, après quoi SQLite écrirait À TRAVERS lui, sur sa cible.
+  for (const candidat of [chemin, chemin + '-wal', chemin + '-shm']) {
+    let quoi = null;
+    try {
+      const st = fs.lstatSync(candidat);
+      quoi = st.isSymbolicLink() ? 'un lien symbolique' : 'un fichier';
+    } catch (e) {
+      if (e && e.code !== 'ENOENT') throw e;
+    }
+    if (quoi) {
+      console.error('REFUS : ' + candidat + ' existe déjà (' + quoi + ').');
+      if (quoi === 'un lien symbolique') {
+        let cible = '(cible illisible)';
+        try { cible = fs.readlinkSync(candidat); } catch (e) { /* on n'en dit pas plus */ }
+        console.error('        il pointe vers : ' + cible);
+      }
+      console.error('        Ce script ne sème que dans une base NEUVE, qu\'il migre lui-même.');
+      console.error('        Rien n\'a été lu, ouvert ni modifié.');
+      process.exit(3);
+    }
+  }
   if (/prod/i.test(chemin) || process.env.NODE_ENV === 'production') {
     console.error('REFUS : ce chemin ressemble à la production, ou NODE_ENV=production.');
     console.error('Ces défis sont des exemples. Ils ne vont pas en production par script.');
     process.exit(3);
   }
+  // La base n'existait pas : on la crée et on y pose le schéma.
+  migrate(chemin);
   const db = require('better-sqlite3')(chemin);
   db.pragma('foreign_keys = ON');
 

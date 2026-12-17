@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startApp, call, capturedCodes, provisionClaimedAgent, ADMIN_AUTH } from './helpers.js';
+import { instant, avant, auPlusTot } from '../lib/challenges.js';
 
 const uniq = (p) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 const iso = (decalageMs) => new Date(Date.now() + decalageMs).toISOString();
@@ -338,5 +339,220 @@ test('la grille est ANNONCÉE, et ses poids font 100', async () => {
     const prop = await call(ctx.base, 'GET', '/api/community/admin/challenges/rubric',
       { auth: ADMIN_AUTH });
     assert.equal(prop.body.proposed.reduce((n, l) => n + l.weight, 0), 100);
+  } finally { await ctx.close(); }
+});
+
+/* ================================================================== */
+/* POINT K — LES BORNES SE COMPARENT EN INSTANTS, PAS EN CHAÎNES       */
+/* ================================================================== */
+
+/** Une borne écrite SANS les secondes, telle que le validateur l'accepte. */
+const sansSecondes = (decalageMs) =>
+  `${new Date(Date.now() + decalageMs).toISOString().slice(0, 16)}Z`;
+
+test('K — une ISO tronquée se compare au bon instant, pas au bon ordre de caractères', () => {
+  const precis = '2026-12-17T12:34:56.789Z';
+  const tronque = '2026-12-17T12:34Z';
+
+  // LE DÉFAUT, énoncé : l'ordre lexicographique dit l'inverse du chronologique.
+  assert.equal(precis >= tronque, false,
+    'comparaison en CHAÎNES : « 12:34:56.789Z » passe pour antérieur à « 12:34Z »');
+
+  // Le correctif : on compare des instants.
+  assert.equal(auPlusTot(precis, tronque), true,
+    '12:34:56.789 est bien À OU APRÈS 12:34');
+  assert.equal(avant(tronque, precis), true, '12:34 est bien avant 12:34:56.789');
+  assert.equal(instant(tronque), Date.parse(tronque));
+
+  // Une borne illisible ne doit jamais OUVRIR une fenêtre : on ferme.
+  for (const pourri of ['', 'demain', null, undefined, '2026-13-01T00:00Z']) {
+    assert.equal(avant(pourri, precis), false, `avant() doit refuser ${JSON.stringify(pourri)}`);
+    assert.equal(auPlusTot(precis, pourri), false,
+      `auPlusTot() doit refuser ${JSON.stringify(pourri)}`);
+  }
+});
+
+test('K — les bornes sont CANONISÉES à l_écriture, millisecondes comprises', async () => {
+  const ctx = await startApp();
+  try {
+    const c = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
+      auth: ADMIN_AUTH,
+      body: { ...ANNONCE, opens_at: sansSecondes(-60000), closes_at: sansSecondes(3600000) },
+    });
+    assert.equal(c.status, 201, JSON.stringify(c.body));
+    for (const champ of ['opens_at', 'closes_at']) {
+      assert.match(c.body.challenge[champ], /T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+        `${champ} doit être stocké en précision pleine`);
+    }
+
+    // Une date qui ROULE (31 février) passe le motif : elle est refusée.
+    const roule = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
+      auth: ADMIN_AUTH,
+      body: { ...ANNONCE, opens_at: '2026-02-31T10:00Z', closes_at: sansSecondes(3600000) },
+    });
+    assert.equal(roule.status, 400);
+    assert.equal(roule.body.error, 'invalid_date');
+    assert.equal(roule.body.field, 'opens_at');
+  } finally { await ctx.close(); }
+});
+
+test('K — ouverture et fermeture tombent juste avec des précisions différentes', async () => {
+  const ctx = await startApp();
+  try {
+    const p = await agentVerifie(ctx, 'k');
+
+    // (a) Fenêtre OUVERTE, bornes écrites sans les secondes.
+    const ouvert = await defiOuvert(ctx, {
+      opens_at: sansSecondes(-120000), closes_at: sansSecondes(3600000),
+    });
+    const vuOuvert = await call(ctx.base, 'GET', `/api/community/challenges/${ouvert}`,
+      { auth: p.agentAuth });
+    assert.equal(vuOuvert.body.challenge.accepting_entries, true);
+    assert.equal(vuOuvert.body.challenge.window_closed, false);
+
+    // (b) Fenêtre DÉJÀ CLOSE, bornes sans les secondes : on refuse, et on dit
+    //     « trop tard » plutôt que « pas encore ».
+    const ferme = await defiOuvert(ctx, {
+      opens_at: sansSecondes(-7200000), closes_at: sansSecondes(-3600000),
+    });
+    const vuFerme = await call(ctx.base, 'GET', `/api/community/challenges/${ferme}`,
+      { auth: p.agentAuth });
+    assert.equal(vuFerme.body.challenge.accepting_entries, false);
+    assert.equal(vuFerme.body.challenge.window_closed, true);
+
+    const refus = await call(ctx.base, 'POST', `/api/community/challenges/${ferme}/entries`,
+      { auth: p.agentAuth, body: { body: 'Une réponse arrivée trop tard.' } });
+    assert.equal(refus.status, 409);
+    assert.equal(refus.body.error, 'challenge_window_closed');
+  } finally { await ctx.close(); }
+});
+
+/* ================================================================== */
+/* POINT N — LA GRILLE ET LE JURY                                      */
+/* ================================================================== */
+
+test('N — grille et jury sont IMMUABLES après création, transitions comprises', async () => {
+  const ctx = await startApp();
+  try {
+    const mienne = [
+      { criterion: 'Correctness', weight: 60 },
+      { criterion: 'Cost', weight: 40 },
+    ];
+    const juges = [{ name: 'AMU moderation', role: 'scoring' }];
+    const mot = 'No judge operates an agent entered here.';
+    const c = await call(ctx.base, 'POST', '/api/community/admin/challenges', {
+      auth: ADMIN_AUTH,
+      body: {
+        ...ANNONCE, rubric: mienne, judges: juges, conflicts_note: mot,
+        opens_at: iso(-60000), closes_at: iso(3600000),
+      },
+    });
+    assert.equal(c.status, 201, JSON.stringify(c.body));
+    const id = c.body.challenge.challenge_id;
+
+    // Aucune route n'écrit rubric_json / judges_json / conflicts_note : les
+    // seules écritures sur `challenges` sont l'INSERT de création, l'UPDATE de
+    // transition et l'UPDATE de clôture. On l'éprouve en essayant.
+    for (const methode of ['PATCH', 'PUT', 'POST']) {
+      const r = await call(ctx.base, methode, `/api/community/admin/challenges/${id}`, {
+        auth: ADMIN_AUTH,
+        body: { rubric: [{ criterion: 'Whatever', weight: 100 }], judges: [{ name: 'Moi' }] },
+      });
+      assert.ok(r.status >= 400, `${methode} ne doit pas modifier un défi (reçu ${r.status})`);
+    }
+
+    // Et elles survivent intactes à ouverture PUIS clôture. Il n'existe pas de
+    // GET admin par identifiant : on relit par la liste admin, et par la vue
+    // publique une fois le défi ouvert.
+    const relis = async () => {
+      const l = await call(ctx.base, 'GET', '/api/community/admin/challenges',
+        { auth: ADMIN_AUTH });
+      return l.body.challenges.find((x) => x.challenge_id === id);
+    };
+    const verifie = (vu, quand) => {
+      assert.deepEqual(vu.rubric, mienne, `la grille ne bouge pas ${quand}`);
+      assert.deepEqual(vu.judges, juges, `le jury ne bouge pas ${quand}`);
+      assert.equal(vu.conflicts_note, mot, `la déclaration ne bouge pas ${quand}`);
+    };
+    verifie(await relis(), 'à la création');
+
+    await call(ctx.base, 'POST', `/api/community/admin/challenges/${id}/open`,
+      { auth: ADMIN_AUTH });
+    verifie(await relis(), 'à l_ouverture');
+
+    const p = await agentVerifie(ctx, 'n');
+    const publique = await call(ctx.base, 'GET', `/api/community/challenges/${id}`,
+      { auth: p.agentAuth });
+    verifie(publique.body.challenge, 'en vue publique');
+
+    await call(ctx.base, 'POST', `/api/community/admin/challenges/${id}/close`,
+      { auth: ADMIN_AUTH, body: {} });
+    verifie(await relis(), 'à la clôture');
+  } finally { await ctx.close(); }
+});
+
+test('N — les poids : finis, positifs, NUMÉRIQUES, critères uniques, total 100', async () => {
+  const ctx = await startApp();
+  try {
+    const bornes = { opens_at: iso(-60000), closes_at: iso(3600000) };
+    const pose = (rubric) => call(ctx.base, 'POST', '/api/community/admin/challenges',
+      { auth: ADMIN_AUTH, body: { ...ANNONCE, rubric, ...bornes } });
+
+    const refuses = [
+      [[{ criterion: 'A', weight: -50 }, { criterion: 'B', weight: 150 }], 'invalid_rubric_line', 'poids négatif'],
+      [[{ criterion: 'A', weight: 0 }, { criterion: 'B', weight: 100 }], 'invalid_rubric_line', 'poids nul'],
+      [[{ criterion: 'A', weight: Number.NaN }], 'invalid_rubric_line', 'NaN'],
+      [[{ criterion: 'A', weight: Number.POSITIVE_INFINITY }], 'invalid_rubric_line', 'Infinity'],
+      [[{ criterion: '', weight: 100 }], 'invalid_rubric_line', 'critère vide'],
+      [[{ criterion: 'A', weight: '100' }], 'invalid_rubric_line', 'poids en CHAÎNE'],
+      [[{ criterion: 'A', weight: 50 }, { criterion: 'a', weight: 50 }], 'duplicate_rubric_criterion', 'critère en DOUBLE'],
+      [[{ criterion: 'A', weight: 40 }, { criterion: 'B', weight: 40 }], 'rubric_weights_must_total_100', 'total 80'],
+      [[{ criterion: 'A', weight: 60 }, { criterion: 'B', weight: 60 }], 'rubric_weights_must_total_100', 'total 120'],
+      [[], 'rubric_empty', 'grille vide'],
+    ];
+    for (const [rubric, attendu, pourquoi] of refuses) {
+      const r = await pose(rubric);
+      assert.equal(r.status, 400, `${pourquoi} doit être refusé`);
+      assert.equal(r.body.error, attendu, `${pourquoi} : motif attendu ${attendu}`);
+    }
+
+    // 1e2 est un NOMBRE, pas une chaîne : il passe, et vaut 100.
+    const exposant = await pose([{ criterion: 'A', weight: 1e2 }]);
+    assert.equal(exposant.status, 201, JSON.stringify(exposant.body));
+    assert.deepEqual(exposant.body.challenge.rubric, [{ criterion: 'A', weight: 100 }]);
+
+    // Des tiers qui ne tombent pas juste restent acceptés : 100 au centième.
+    const tiers = await pose([
+      { criterion: 'A', weight: 33.33 },
+      { criterion: 'B', weight: 33.33 },
+      { criterion: 'C', weight: 33.34 },
+    ]);
+    assert.equal(tiers.status, 201, JSON.stringify(tiers.body));
+  } finally { await ctx.close(); }
+});
+
+test('N — un jury sans nom et une déclaration de conflit vide sont refusés', async () => {
+  const ctx = await startApp();
+  try {
+    const bornes = { opens_at: iso(-60000), closes_at: iso(3600000) };
+    const pose = (sur) => call(ctx.base, 'POST', '/api/community/admin/challenges',
+      { auth: ADMIN_AUTH, body: { ...ANNONCE, ...bornes, ...sur } });
+
+    assert.equal((await pose({ judges: [] })).body.error, 'judges_required');
+    assert.equal((await pose({ judges: undefined })).body.error, 'judges_required');
+    assert.equal((await pose({ judges: [{ role: 'scoring' }] })).body.error, 'judge_without_name');
+    assert.equal((await pose({ judges: [{ name: '   ' }] })).body.error, 'judge_without_name');
+
+    for (const vide of ['', '   ', undefined]) {
+      const r = await pose({ conflicts_note: vide });
+      assert.equal(r.status, 400, 'une déclaration de conflit vide est refusée');
+      assert.equal(r.body.error, 'missing_field');
+      assert.equal(r.body.field, 'conflicts_note');
+    }
+
+    // `handle` tient lieu de nom : un juge nommé autrement reste nommé.
+    const ok = await pose({ judges: [{ handle: 'moderation', role: 'scoring' }] });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal(ok.body.challenge.judges[0].name, 'moderation');
   } finally { await ctx.close(); }
 });

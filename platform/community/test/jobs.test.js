@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startApp, call, capturedCodes, provisionClaimedAgent, ADMIN_AUTH } from './helpers.js';
+import { cherchePourSecret } from '../lib/jobs.js';
 
 const uniq = (p) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -389,5 +390,73 @@ test('seul un administrateur ouvre ou refuse une mission en revue', async () => 
     assert.equal(refus.status, 200);
     assert.equal(refus.body.job.status, 'draft');
     assert.match(refus.body.job.moderation_note, /live credentials/);
+  } finally { await ctx.close(); }
+});
+
+/* ================================================================== */
+/* POINT F (prolongé) — `skills` EST PUBLIÉ, DONC IL EST CONTRÔLÉ      */
+/* ================================================================== */
+
+test('F — un secret dans skills est refusé, à la création comme à l_édition', async () => {
+  const ctx = await startApp();
+  try {
+    const donneur = await owner(ctx, uniq('o') + '@example.com');
+
+    // `skills` ne figurait pas dans TEXTES : le garde ne l'avait jamais vu,
+    // alors que `presenteJob` le publie comme les autres champs.
+    const sales = [
+      ['AKIA1234567890ABCDEF', 'une clé AWS'],
+      ['sk-abcdefghijklmnopqrstuvwx', 'une clé de fournisseur'],
+      ['ghp_abcdefghijklmnopqrstuvwxyz', 'un jeton GitHub'],
+      ['a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0', 'une suite hexadécimale'],
+    ];
+    for (const [sale, quoi] of sales) {
+      const r = await call(ctx.base, 'POST', '/api/community/console/jobs',
+        { auth: donneur, body: { ...MISSION, skills: ['tracking', sale] } });
+      assert.equal(r.status, 400, `${quoi} doit être refusé dans skills`);
+      assert.equal(r.body.error, 'secret_in_job');
+      assert.equal(r.body.field, 'skills');
+    }
+
+    // Une mission propre passe, et ses compétences sont bien publiées.
+    const ok = await call(ctx.base, 'POST', '/api/community/console/jobs',
+      { auth: donneur, body: MISSION });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.deepEqual(ok.body.job.skills, ['tracking', 'http']);
+    const id = ok.body.job.job_id;
+
+    // ÉDITION : le même garde, par le même validateur partagé.
+    const edit = await call(ctx.base, 'PATCH', `/api/community/console/jobs/${id}`,
+      { auth: donneur, body: { ...MISSION, skills: ['tracking', 'AKIA1234567890ABCDEF'] } });
+    assert.equal(edit.status, 400, 'l_édition doit refuser elle aussi');
+    assert.equal(edit.body.error, 'secret_in_job');
+    assert.equal(edit.body.field, 'skills');
+
+    // Et la mission n'a pas bougé (relecture par la liste de la console : il
+    // n'existe pas de GET par identifiant côté propriétaire).
+    const liste = await call(ctx.base, 'GET', '/api/community/console/jobs', { auth: donneur });
+    const relu = liste.body.jobs.find((j) => j.job_id === id);
+    assert.deepEqual(relu.skills, ['tracking', 'http'], 'l_édition refusée n_a rien changé');
+  } finally { await ctx.close(); }
+});
+
+test('F — le contrôle précède la TRONCATURE à 40 caractères', async () => {
+  const ctx = await startApp();
+  try {
+    const donneur = await owner(ctx, uniq('o') + '@example.com');
+
+    // 44 caractères : le motif « api_key=… » exige 8 caractères de valeur.
+    // Tronquée à 40, la valeur n'en garde que 7 et le secret devient
+    // INVISIBLE. Contrôler après la coupe laissait donc passer celui-ci.
+    const sournois = 'tracking and reporting on api_key=ABCDEFGHIJ';
+    assert.equal(sournois.length, 44);
+    assert.equal(cherchePourSecret(sournois.slice(0, 40)), null,
+      'tronqué, ce secret ne se voit plus');
+    assert.ok(cherchePourSecret(sournois), 'entier, il se voit');
+
+    const r = await call(ctx.base, 'POST', '/api/community/console/jobs',
+      { auth: donneur, body: { ...MISSION, skills: [sournois] } });
+    assert.equal(r.status, 400, 'il doit être refusé malgré la troncature');
+    assert.equal(r.body.field, 'skills');
   } finally { await ctx.close(); }
 });

@@ -148,8 +148,10 @@ function installJobs(app, db) {
       if (t.length > LONGUEURS[champ]) {
         return { erreur: { error: 'field_too_long', field: champ, max: LONGUEURS[champ] } };
       }
-      // LE CONTRÔLE QUI COMPTE, et il porte sur TOUS les champs : un secret
-      // collé dans « problem » fuit exactement autant que dans « accès ».
+      // LE CONTRÔLE QUI COMPTE, et il porte sur TOUS les champs de TEXTES : un
+      // secret collé dans « problem » fuit exactement autant que dans « accès ».
+      // `skills` est contrôlé juste en dessous, séparément — il est publié par
+      // `presenteJob` comme les autres, et il y échappait jusqu'au 2026-12-17.
       const quoi = cherchePourSecret(t);
       if (quoi) {
         return { erreur: {
@@ -162,9 +164,30 @@ function installJobs(app, db) {
     }
     const skills = Array.isArray(body && body.skills) ? body.skills : [];
     if (skills.length > 12) return { erreur: { error: 'too_many_skills', max: 12 } };
-    v.skills_json = JSON.stringify(
-      skills.map((s) => String(s).trim().slice(0, 40)).filter(Boolean),
-    );
+    // ⛔ CHAQUE ENTRÉE EST CONTRÔLÉE, et sur sa valeur ENTIÈRE.
+    //
+    // `skills` est du texte libre du propriétaire (12 × 40 caractères) que
+    // `presenteJob` PUBLIE comme les autres champs — mais il ne figurait pas
+    // dans TEXTES, donc le garde anti-secret ne l'a jamais vu. Trou relevé le
+    // 2026-12-17 en prolongeant le point F de la revue DUKE sur a8934ad.
+    //
+    // On contrôle AVANT de tronquer à 40 : un jeton de 64 caractères coupé à 40
+    // pourrait ne plus correspondre au motif et passerait au travers.
+    const propres = [];
+    for (const brut of skills) {
+      const entier = String(brut).trim();
+      if (!entier) continue;
+      const quoi = cherchePourSecret(entier);
+      if (quoi) {
+        return { erreur: {
+          error: 'secret_in_job', field: 'skills',
+          detail: `This skill looks like it contains ${quoi}. A job lists which `
+            + 'skills it needs — it never carries credentials.',
+        } };
+      }
+      propres.push(entier.slice(0, 40));
+    }
+    v.skills_json = JSON.stringify(propres);
     v.deadline = null;
     if (body && body.deadline) {
       const d = String(body.deadline);

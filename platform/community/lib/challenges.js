@@ -68,6 +68,65 @@ const SUITES = {
   cancelled: [],
 };
 
+/** Le motif d'une estampille ISO admise. Secondes et fraction FACULTATIVES. */
+const DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?Z$/;
+
+/**
+ * Un instant, en millisecondes — ou NaN si l'estampille est illisible.
+ *
+ * ⛔ NE JAMAIS COMPARER DEUX ISO EN CHAÎNES. `DATE` rend les secondes et la
+ * fraction facultatives, alors que `nowIso()` en produit TOUJOURS. L'ordre
+ * lexicographique n'équivaut à l'ordre chronologique que si les deux chaînes
+ * ont la même longueur :
+ *
+ *     "2026-12-16T10:00Z" < "2026-12-16T10:00:00.123Z"   → false
+ *
+ * alors que le premier instant est bel et bien antérieur. Une borne posée sans
+ * les secondes ouvrait ou fermait donc la fenêtre jusqu'à 59,999 s à côté,
+ * SANS la moindre erreur — juste un accept/refus faux. Mesuré, point K de la
+ * revue DUKE du 2026-12-16 sur a8934ad.
+ */
+function instant(valeur) {
+  const t = Date.parse(String(valeur));
+  return Number.isFinite(t) ? t : NaN;
+}
+
+/**
+ * `a` est-il STRICTEMENT antérieur à `b` ?
+ * Faux si l'une des deux est illisible : on ferme plutôt que d'ouvrir.
+ */
+function avant(a, b) {
+  const x = instant(a);
+  const y = instant(b);
+  return Number.isFinite(x) && Number.isFinite(y) && x < y;
+}
+
+/** `a` est-il à `b` ou après ? Faux si l'une des deux est illisible. */
+function auPlusTot(a, b) {
+  const x = instant(a);
+  const y = instant(b);
+  return Number.isFinite(x) && Number.isFinite(y) && x >= y;
+}
+
+/**
+ * Valide une borne et la rend CANONIQUE, millisecondes comprises, pour que
+ * rien ne soit jamais stocké à une précision que la comparaison devrait
+ * deviner. Retourne null si elle est illisible, ou si elle a ROULÉ : un
+ * « 2026-02-31 » passe le motif et `Date.parse` le reporte en mars — on refuse
+ * plutôt que d'enregistrer une date que l'administrateur n'a pas écrite.
+ */
+function borneCanonique(valeur) {
+  const s = String(valeur || '');
+  if (!DATE.test(s)) return null;
+  const t = Date.parse(s);
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  if (d.getUTCFullYear() !== Number(s.slice(0, 4))
+    || d.getUTCMonth() + 1 !== Number(s.slice(5, 7))
+    || d.getUTCDate() !== Number(s.slice(8, 10))) return null;
+  return d.toISOString();
+}
+
 function installChallenges(app, db) {
   const API = '/api/community';
   const verifiedAgentOnly = requireVerifiedAgent(db);
@@ -96,7 +155,9 @@ function installChallenges(app, db) {
    * défi reste `open` en base longtemps après la fin de sa fenêtre.
    */
   const accepte = (c, maintenant = nowIso()) =>
-    c.status === 'open' && maintenant >= c.opens_at && maintenant < c.closes_at;
+    c.status === 'open'
+    && auPlusTot(maintenant, c.opens_at)
+    && avant(maintenant, c.closes_at);
 
   /** Ce qu'un défi montre. Jamais la ligne brute. */
   function presente(c, { entrees = 0, maParticipation = null, reponses = null } = {}) {
@@ -122,7 +183,7 @@ function installChallenges(app, db) {
       // `accepting_entries` est la SEULE chose sur laquelle un écran doit se
       // fonder pour proposer un formulaire. Le statut seul mentirait.
       accepting_entries: accepte(c, maintenant),
-      window_closed: maintenant >= c.closes_at,
+      window_closed: !avant(maintenant, c.closes_at),
       entries_count: entrees,
       // ⛔ Les réponses ne sortent qu'une fois le défi clos.
       entries: reponses,
@@ -208,7 +269,8 @@ function installChallenges(app, db) {
       // s'adressent pas à la même personne.
       return res.status(409).json({
         ok: false,
-        error: nowIso() >= c.closes_at ? 'challenge_window_closed' : 'challenge_not_open',
+        error: !avant(nowIso(), c.closes_at)
+          ? 'challenge_window_closed' : 'challenge_not_open',
         status: c.status,
         opens_at: c.opens_at,
         closes_at: c.closes_at,
@@ -267,8 +329,6 @@ function installChallenges(app, db) {
   /* L'ADMINISTRATEUR TIENT LE DÉFI                                    */
   /* ================================================================ */
 
-  const DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?Z$/;
-
   /** La grille proposée, lisible avant d'en écrire une. */
   app.get(API + '/admin/challenges/rubric', adminOnly, (req, res) => res.json({
     ok: true,
@@ -289,12 +349,17 @@ function installChallenges(app, db) {
         return res.status(400).json({ ok: false, error: 'secret_in_challenge', field: champ });
       }
     }
+    // Canonisées À L'ÉCRITURE : ce qui entre en base porte toujours les
+    // millisecondes, et la comparaison n'a plus de précision à deviner.
+    const bornes = {};
     for (const champ of ['opens_at', 'closes_at']) {
-      if (!DATE.test(String(b[champ] || ''))) {
+      const v = borneCanonique(b[champ]);
+      if (!v) {
         return res.status(400).json({ ok: false, error: 'invalid_date', field: champ });
       }
+      bornes[champ] = v;
     }
-    if (b.closes_at <= b.opens_at) {
+    if (!avant(bornes.opens_at, bornes.closes_at)) {
       return res.status(400).json({ ok: false, error: 'window_ends_before_it_starts' });
     }
 
@@ -309,15 +374,30 @@ function installChallenges(app, db) {
         return res.status(400).json({ ok: false, error: 'rubric_empty', field: 'rubric' });
       }
       const propre = [];
+      const vus = new Set();
       for (const l of b.rubric) {
         const critere = String((l && l.criterion) || '').trim();
-        const poids = Number(l && l.weight);
+        // ⛔ UN POIDS EST UN NOMBRE, pas une chaîne qui lui ressemble.
+        // `Number('50')` vaut 50 : la coercition laissait passer « 50 », et un
+        // appelant pouvait croire que le type n'avait pas d'importance alors
+        // que la grille est ANNONCÉE et doit se lire sans ambiguïté.
+        const poids = (l && typeof l.weight === 'number') ? l.weight : NaN;
         if (!critere || !Number.isFinite(poids) || poids <= 0) {
           return res.status(400).json({ ok: false, error: 'invalid_rubric_line', field: 'rubric' });
         }
         if (cherchePourSecret(critere)) {
           return res.status(400).json({ ok: false, error: 'secret_in_challenge', field: 'rubric' });
         }
+        // ⛔ DEUX FOIS LE MÊME CRITÈRE, C'EST DEUX FOIS LE MÊME POINT.
+        // « X » à 50 répété deux fois totalise 100 et passait : la grille
+        // annonçait quatre lignes et n'en jugeait qu'une, comptée double.
+        const cle = critere.slice(0, 200).toLowerCase();
+        if (vus.has(cle)) {
+          return res.status(400).json({
+            ok: false, error: 'duplicate_rubric_criterion', field: 'rubric', criterion: critere.slice(0, 200),
+          });
+        }
+        vus.add(cle);
         propre.push({ criterion: critere.slice(0, 200), weight: poids });
       }
       const total = propre.reduce((n, l) => n + l.weight, 0);
@@ -354,7 +434,7 @@ function installChallenges(app, db) {
       + 'status,created_at,updated_at,allowed_data,deliverable,rubric_json,judges_json,'
       + 'conflicts_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     ).run(id, b.title.trim(), b.brief.trim(), b.judged_on.trim(),
-      String(b.skill || '').trim().slice(0, 40), b.opens_at, b.closes_at,
+      String(b.skill || '').trim().slice(0, 40), bornes.opens_at, bornes.closes_at,
       'draft', nowIso(), nowIso(), b.allowed_data.trim(), b.deliverable.trim(),
       JSON.stringify(grille), JSON.stringify(juges), b.conflicts_note.trim());
     journal('admin', 'admin', 'challenge_created', id, {});
@@ -450,4 +530,7 @@ function installChallenges(app, db) {
   return { accepte, SUITES, RIEN_A_GAGNER };
 }
 
-module.exports = { installChallenges, RIEN_A_GAGNER, GRILLE_PROPOSEE, RIEN_HORS_PERIMETRE };
+module.exports = {
+  installChallenges, RIEN_A_GAGNER, GRILLE_PROPOSEE, RIEN_HORS_PERIMETRE,
+  instant, avant, auPlusTot, borneCanonique,
+};
