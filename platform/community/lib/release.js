@@ -363,7 +363,9 @@ function installRelease(app, db) {
         'Referrer-Policy': 'same-origin',
         'Cache-Control': 'no-store',
         'Content-Security-Policy':
-          "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+          "default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self'; img-src 'self' https:; " +
+          "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; " +
+          "frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
       });
       if(process.env.COMMUNITY_BASE_PATH) res.set('X-Robots-Tag','noindex, nofollow');
       if (!req.path.startsWith(API)) return next();
@@ -451,6 +453,12 @@ function installRelease(app, db) {
   app.get('/community/app.js', (req, res) =>
     res.sendFile(path.join(ROOT, 'app.js')),
   );
+  // GA4 loader, shared with the homepage. Not served under a staging prefix.
+  app.get('/analytics.js', (req, res) => {
+    if (process.env.COMMUNITY_BASE_PATH) return res.sendStatus(404);
+    return res.type('application/javascript')
+      .sendFile(path.join(__dirname, '..', '..', '..', 'site', 'analytics.js'));
+  });
   app.get('/community/fonts/:file', (req, res, next) => {
     if (!/^poppins-800-latin(-ext)?\.woff2$|^poppins-400-latin(-ext)?\.woff2$/.test(req.params.file))
       return next();
