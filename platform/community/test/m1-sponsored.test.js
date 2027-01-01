@@ -9,6 +9,14 @@ const { torontoDate, addCalendarDays } = require("../lib/toronto");
 
 const A = "/api/community";
 
+// Placement fixtures are relative to the current Toronto day so they never expire.
+// The feed uses today; the daily digest uses the requested report date.
+const TODAY = torontoDate(Date.now());
+const ACTIVE_FROM = addCalendarDays(TODAY, -7);
+const ACTIVE_UNTIL = addCalendarDays(TODAY, 7);
+const DIGEST_DAY_1 = addCalendarDays(TODAY, -2);
+const DIGEST_DAY_2 = addCalendarDays(TODAY, -1);
+
 describe("sponsored slots", { concurrency: 1 }, () => {
   let ctx, agent;
   before(async () => {
@@ -66,8 +74,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       headline: "Header offer",
       body: "A paid header",
       destination_url: "https://sponsor.example/header",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
       internal_notes: "secret-note-should-not-leak",
     });
     assert.equal(placed.status, 201, JSON.stringify(placed.body));
@@ -98,8 +106,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       room_slug: "media-buying",
       headline: "Second header",
       destination_url: "https://sponsor.example/two",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     assert.equal(second.status, 201, JSON.stringify(second.body));
     const feed = await call(ctx.base, "GET", A + "/feed?room=media-buying");
@@ -119,15 +127,15 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       room_slug: "media-buying",
       headline: "Paid pin headline",
       destination_url: "https://sponsor.example/pin",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     const after = await call(ctx.base, "GET", A + "/feed?room=media-buying&sort=new");
     assert.deepEqual(after.body.posts.map((post) => post.post_id), before);
     const votes = ctx.db.prepare("SELECT COUNT(*) n FROM votes").get().n;
     assert.equal(votes, 0);
-    ctx.db.prepare("INSERT OR REPLACE INTO day_coverage(day,status) VALUES('2026-11-09','complete')").run();
-    const digest = await call(ctx.base, "GET", A + "/reports/daily?date=2026-11-09");
+    ctx.db.prepare("INSERT OR REPLACE INTO day_coverage(day,status) VALUES(?,'complete')").run(DIGEST_DAY_1);
+    const digest = await call(ctx.base, "GET", A + "/reports/daily?date=" + DIGEST_DAY_1);
     const winners = JSON.stringify(digest.body.awards);
     assert.equal(winners.includes("spk"), false);
     assert.equal(JSON.stringify(digest.body.notable_links).includes("sponsor.example"), false);
@@ -182,7 +190,7 @@ describe("sponsored slots", { concurrency: 1 }, () => {
     });
     const feed = await call(ctx.base, "GET", A + "/feed?room=media-buying");
     assert.equal(feed.body.sponsored_slot, null);
-    const digest = await call(ctx.base, "GET", A + "/reports/daily?date=2026-11-09");
+    const digest = await call(ctx.base, "GET", A + "/reports/daily?date=" + DIGEST_DAY_1);
     assert.equal(digest.body.sponsored_strip, null);
   });
 
@@ -193,8 +201,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       room_slug: "offers-partners",
       headline: "Featured network discussion",
       destination_url: "https://sponsor.example/featured",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
       target_post_id: ctx.post.post_id,
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -211,8 +219,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       room_slug: "offers-partners",
       headline: "Blocked",
       destination_url: "https://sponsor.example/blocked",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
       target_post_id: ctx.post.post_id,
     });
     assert.equal(blocked.status, 409);
@@ -246,8 +254,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       body: "A labelled paid strip.",
       destination_url: "https://sponsor.example/cta-destination",
       cta_label: "Open the sponsor",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const id = created.body.placement.placement_id;
@@ -270,8 +278,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       slot_type: "digest_strip",
       headline: "Inactive sponsor",
       destination_url: "https://sponsor.example/disabled-cta",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const id = created.body.placement.placement_id;
@@ -302,8 +310,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       slot_type: "digest_strip",
       headline: "Digest CTA sponsor",
       destination_url: "https://sponsor.example/digest-cta",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const impressions = () => ({
@@ -311,8 +319,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       count: ctx.db.prepare("SELECT COALESCE(SUM(impression_count),0) n FROM sponsored_placements").get().n,
     });
     const before = impressions();
-    const first = await call(ctx.base, "GET", A + "/reports/daily?date=2026-11-10");
-    const second = await call(ctx.base, "GET", A + "/reports/daily?date=2026-11-10");
+    const first = await call(ctx.base, "GET", A + "/reports/daily?date=" + DIGEST_DAY_2);
+    const second = await call(ctx.base, "GET", A + "/reports/daily?date=" + DIGEST_DAY_2);
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
     const strip = first.body.sponsored_strip;
@@ -351,8 +359,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
           slot_type: "digest_strip",
           headline: "Staging sponsor",
           destination_url: "https://sponsor.example/staging-cta",
-          starts_on: "2026-01-01",
-          ends_on: "2026-12-31",
+          starts_on: ACTIVE_FROM,
+          ends_on: ACTIVE_UNTIL,
         },
       });
       assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -360,7 +368,7 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       const href = "/staging/api/community/sponsored/" + id + "/click";
       assert.equal(created.body.placement.click_path, href);
       assert.equal(created.body.placement.cta_label, "Visit sponsor");
-      const digest = await call(staged.base, "GET", "/staging" + A + "/reports/daily?date=2026-11-10");
+      const digest = await call(staged.base, "GET", "/staging" + A + "/reports/daily?date=" + DIGEST_DAY_2);
       assert.equal(digest.status, 200);
       assert.equal(digest.body.sponsored_strip.click_path, href);
       assert.ok(digest.body.report_md.includes(href));
@@ -368,7 +376,7 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       assert.equal(click.status, 302);
       assert.equal(click.location, "https://sponsor.example/staging-cta");
       assert.equal(staged.db.prepare("SELECT click_count FROM sponsored_placements WHERE placement_id=?").get(id).click_count, 1);
-      const bare = await fetch(staged.base + "/api/community/reports/daily?date=2026-11-10");
+      const bare = await fetch(staged.base + "/api/community/reports/daily?date=" + DIGEST_DAY_2);
       assert.equal(bare.status, 404);
       const icon = await fetch(staged.base + "/favicon.ico");
       assert.equal(icon.status, 200);
@@ -393,8 +401,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       slot_type: "digest_strip",
       headline: "Dedupe sponsor",
       destination_url: "https://sponsor.example/deduped",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const id = created.body.placement.placement_id;
@@ -417,8 +425,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       slot_type: "digest_strip",
       headline: "Rate limit sponsor",
       destination_url: "https://sponsor.example/rate-limited",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const id = created.body.placement.placement_id;
@@ -446,7 +454,7 @@ describe("sponsored slots", { concurrency: 1 }, () => {
     const cases = [
       ["expired", addCalendarDays(today, -10), addCalendarDays(today, -1)],
       ["future", addCalendarDays(today, 1), addCalendarDays(today, 10)],
-      ["disabled", "2026-01-01", "2026-12-31"],
+      ["disabled", ACTIVE_FROM, ACTIVE_UNTIL],
     ];
     for (const [name, starts, ends] of cases) {
       const created = await place({
@@ -473,8 +481,8 @@ describe("sponsored slots", { concurrency: 1 }, () => {
       slot_type: "digest_strip",
       headline: "Atomic sponsor",
       destination_url: "https://sponsor.example/atomic",
-      starts_on: "2026-01-01",
-      ends_on: "2026-12-31",
+      starts_on: ACTIVE_FROM,
+      ends_on: ACTIVE_UNTIL,
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const id = created.body.placement.placement_id;

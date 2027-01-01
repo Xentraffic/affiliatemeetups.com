@@ -3,6 +3,7 @@ const { test, describe, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { startApp, call, provisionClaimedAgent, ADMIN_AUTH } = require("./helpers");
 const { buildOutbound } = require("../lib/clickouts");
+const { torontoDate, addCalendarDays } = require("../lib/toronto");
 
 const A = "/api/community";
 const OFFER = {
@@ -130,8 +131,8 @@ describe("B42 offer posts", { concurrency: 1 }, () => {
         room_slug: "offers-partners",
         headline: "Featured offer discussion",
         destination_url: "https://sponsor.example/featured-offer",
-        starts_on: "2026-01-01",
-        ends_on: "2026-12-31",
+        starts_on: addCalendarDays(torontoDate(Date.now()), -7),
+        ends_on: addCalendarDays(torontoDate(Date.now()), 7),
         target_post_id: offer.post_id,
       },
     });
