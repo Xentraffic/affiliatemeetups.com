@@ -938,6 +938,9 @@ function createApp({ dbPath = process.env.COMMUNITY_DB_PATH } = {}) {
     app.use('/sponsors', express.static(path.join(siteRoot, 'sponsors'), files));
     app.get('/welcome.css', (req, res) => res.sendFile(path.join(siteRoot, 'welcome.css')));
     app.get('/welcome.js', (req, res) => res.sendFile(path.join(siteRoot, 'welcome.js')));
+    // Local preview of the homepage needs the GA loader too (it stays inert off affiliatemeetups.com).
+    app.get('/analytics.js', (req, res) =>
+      res.type('application/javascript').sendFile(path.join(siteRoot, 'analytics.js')));
     // The welcome page fills its hero from the API, so in a preview it shows
     // fixture agents and fixture posts. Someone sent a preview link could read
     // that as real community activity, so the preview says what it is, on the
